@@ -442,6 +442,7 @@
             <span class="h-chip clickable" id="hcSeed" title="点击配置开局基准存档与个人云档"><i></i>开局基准档：检测中</span>
             <span class="h-chip" id="hcPort"><i></i>端口校验：待检查</span>
             <span class="h-chip" id="hcSnap"><i></i>滚动快照：—</span>
+            <span class="h-chip clickable" id="hcWorld" title="点击进入世界与天气同步控制中心"><i></i>世界同步：12:00 · 动态流动</span>
           </div>
 
           <div class="card">
@@ -561,9 +562,13 @@
             <div class="card-head">
               <div>
                 <div class="card-title">天气与昼夜控制中心</div>
-                <div class="card-sub">可选「本体自由随机」「服务器自由随机（12 秒平滑过渡全房同天）」或「固定天气同步」，支持离线/在线双持久化。</div>
+                <div class="card-sub">可选「本体自由随机」「服务器自由随机（30 秒自然渐变 · 不冻结云层与光照）」或「固定天气同步」，支持离线/在线双持久化。</div>
               </div>
-              <button class="btn" id="btnSaveWorld">立即保存世界快照</button>
+              <div class="row-nowrap">
+                <button class="btn sm emerald" id="btnPresetDynamic">开启动态昼夜 + 自然变天（推荐）</button>
+                <button class="btn sm primary" id="btnSyncRealTime">同步现实本地时间 (1:1 流动)</button>
+                <button class="btn sm" id="btnSaveWorld">立即保存世界快照</button>
+              </div>
             </div>
 
             <div class="seg-bar" id="weatherModeBar">
@@ -573,7 +578,7 @@
               </button>
               <button type="button" class="seg-btn active" data-wmode="random">
                 <strong>服务器自由随机 · 推荐</strong>
-                <span>服务端按间隔加权随机轮换，12 秒平滑渐变全房同屏</span>
+                <span>服务端按间隔加权随机轮换，30 秒自然渐变 · 不冻结云层与光照</span>
               </button>
               <button type="button" class="seg-btn" data-wmode="fixed">
                 <strong>固定天气同步</strong>
@@ -586,7 +591,7 @@
                 <div class="row" style="flex:1">
                   <div class="field" style="max-width:120px">
                     <label>轮换间隔 (分钟)</label>
-                    <input class="glass-input" id="inpWInterval" type="number" min="1" max="120" value="15" />
+                    <input class="glass-input" id="inpWInterval" type="number" min="1" max="120" value="8" />
                   </div>
                   <div class="chip-row" style="align-self:flex-end;padding-bottom:3px">
                     <button type="button" class="wchip" data-wmin="5">5 分</button>
@@ -925,7 +930,7 @@
 
     <footer class="footer-bar">
       <div id="msg">准备就绪</div>
-      <div>SixM Pro Server · v<span id="lblFootVer">1.4.2</span></div>
+      <div>SixM Pro Server · v<span id="lblFootVer">1.4.3</span></div>
     </footer>
   </div>
 
@@ -1012,6 +1017,7 @@
   let lastState = null;
   let lastLogLen = 0;
   let lastAutoCopy = 0;
+  let worldAnchor = null;
 
   const WEATHER_PRESETS = [
     ['extrasunny', '艳阳天'],
@@ -1132,6 +1138,24 @@
     $('#hcSeed').onclick = () => {
       const tBtn = document.querySelector('.nav-btn[data-tab="world"]');
       if (tBtn) tBtn.click();
+    };
+  }
+  if ($('#hcWorld')) {
+    $('#hcWorld').onclick = () => {
+      const tBtn = document.querySelector('.nav-btn[data-tab="world"]');
+      if (tBtn) tBtn.click();
+    };
+  }
+  if ($('#btnPresetDynamic')) {
+    $('#btnPresetDynamic').onclick = () => {
+      worldEdited = false;
+      send('preset_dynamic_world');
+    };
+  }
+  if ($('#btnSyncRealTime')) {
+    $('#btnSyncRealTime').onclick = () => {
+      worldEdited = false;
+      send('sync_real_time');
     };
   }
   if ($('#btnImportSeedDir')) $('#btnImportSeedDir').onclick = () => send('importSeedFolder');
@@ -1454,21 +1478,26 @@
       setText('#btnBeacon', 'LAN广播：' + (s.autoBeacon ? '开' : '关'));
       setText('#btnPolice', '全房警察通缉：' + (s.policeOn ? '已开启（同步）' : '已关闭'));
 
-      setText('#wTimeKpi', s.worldTime || '12:00');
       const mm = Number(s.worldMinuteMs ?? 2000);
-      setText('#wSpeedKpi', mm === 0 ? '已暂停时间' : `流速 ${mm} ms / 游戏分`);
+      setText('#wSpeedKpi', mm === 0 ? '已暂停时间' : mm === 60000 ? '现实 1:1 实时流动' : `动态流速 ${mm} ms / 游戏分`);
       const wm = s.weatherMode || 'native';
       const wTitle = wm === 'native' ? '本体自由随机' : weatherLabel(s.weatherName || s.worldWeather);
       setText('#wWeatherKpi', wTitle);
-      if (wm === 'random') {
-        const left = Number(s.weatherNextSecs || 0);
-        const minL = Math.floor(left / 60), secL = left % 60;
-        setText('#wNextKpi', left > 0 ? `服务器随机 · ${minL}分${secL}秒后切换` : `服务器随机 · 每 ${s.weatherIntervalMins || 15} 分钟轮换`);
-      } else if (wm === 'fixed') {
-        setText('#wNextKpi', '固定同步 · 全房锁定一致');
-      } else {
-        setText('#wNextKpi', '各客户端自由随机 · 不覆盖');
-      }
+      const timeParts = String(s.worldTime || '12:00').split(':');
+      const baseH = Number(timeParts[0] || 12) % 24;
+      const baseM = Number(timeParts[1] || 0) % 60;
+      const baseS = Number(s.worldSecond || 0) % 60;
+      worldAnchor = {
+        daySecs: baseH * 3600 + baseM * 60 + baseS,
+        minMs: mm,
+        pulledAt: performance.now(),
+        nextSecs: Number(s.weatherNextSecs || 0),
+        weatherMode: wm,
+        weatherTitle: wTitle,
+        intervalMins: Number(s.weatherIntervalMins || 8),
+        running: !!s.running,
+      };
+      renderLiveWorldClock();
       setText('#wAmbientKpi', s.ambientOn ? '开启同步' : '已清空');
       setText('#wPoliceKpi', s.policeOn ? '全房同步开启' : '已关闭');
       if (!worldEdited) {
@@ -1714,6 +1743,31 @@
     } catch (_) {}
   };
 
+  function renderLiveWorldClock() {
+    if (!worldAnchor) return;
+    const elapsedMs = worldAnchor.running ? Math.max(0, performance.now() - worldAnchor.pulledAt) : 0;
+    const gameDelta = worldAnchor.minMs > 0 ? Math.floor((elapsedMs * 60) / worldAnchor.minMs) : 0;
+    const total = (worldAnchor.daySecs + gameDelta) % 86400;
+    const hh = String(Math.floor(total / 3600)).padStart(2, '0');
+    const mm = String(Math.floor((total % 3600) / 60)).padStart(2, '0');
+    const ss = String(total % 60).padStart(2, '0');
+    setText('#wTimeKpi', `${hh}:${mm}:${ss}`);
+
+    const flowTxt = worldAnchor.minMs === 0 ? '已暂停' : worldAnchor.minMs === 60000 ? '1:1 实时' : '动态流动';
+    setHealth('#hcWorld', worldAnchor.weatherMode === 'random' ? 'ok' : 'warn', `世界同步：${hh}:${mm} · ${worldAnchor.weatherTitle} (${flowTxt})`);
+
+    if (worldAnchor.weatherMode === 'random') {
+      const rem = Math.max(0, worldAnchor.nextSecs - Math.floor(elapsedMs / 1000));
+      const minL = Math.floor(rem / 60), secL = rem % 60;
+      setText('#wNextKpi', rem > 0 ? `距下次自然变天还剩 ${minL} 分 ${secL} 秒` : `服务器自然轮换 · 每 ${worldAnchor.intervalMins} 分钟`);
+    } else if (worldAnchor.weatherMode === 'fixed') {
+      setText('#wNextKpi', '固定同步 · 全房锁定一致');
+    } else {
+      setText('#wNextKpi', '各客户端自由随机 · 不覆盖');
+    }
+  }
+
+  setInterval(renderLiveWorldClock, 1000);
   setInterval(() => { try { send('poll'); } catch (_) {} }, 800);
   send('poll');
 })();

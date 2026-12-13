@@ -436,11 +436,9 @@ fn freemode_dll(root: &Path) -> PathBuf {
 fn write_client_files(root: &Path, dll: &[u8], tag: &str) -> Result<(), String> {
     fs::create_dir_all(root.join("mods").join("sixm"))
         .map_err(|e| format!("创建 mods\\sixm 目录失败：{e}"))?;
-    if !host_dll(root).is_file() {
-        if let Some(bytes) = EMBEDDED_HOST {
-            fs::write(host_dll(root), bytes)
-                .map_err(|e| format!("写入 sixm_host.dll 失败：{e}"))?;
-        }
+    if let Some(bytes) = EMBEDDED_HOST {
+        fs::write(host_dll(root), bytes)
+            .map_err(|e| format!("写入 sixm_host.dll 失败（请先退出游戏再试）：{e}"))?;
     }
     if let Some(bytes) = EMBEDDED_FREEMODE {
         if !freemode_dll(root).is_file() {

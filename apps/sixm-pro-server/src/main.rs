@@ -57,7 +57,38 @@ fn default_weather_mode() -> String {
 }
 
 fn default_weather_interval_mins() -> u64 {
-    15
+    8
+}
+
+#[repr(C)]
+struct WinSystemTime {
+    w_year: u16,
+    w_month: u16,
+    w_day_of_week: u16,
+    w_day: u16,
+    w_hour: u16,
+    w_minute: u16,
+    w_second: u16,
+    w_milliseconds: u16,
+}
+
+extern "system" {
+    fn GetLocalTime(st: *mut WinSystemTime);
+}
+
+fn local_hhmm() -> String {
+    let mut st = WinSystemTime {
+        w_year: 0,
+        w_month: 0,
+        w_day_of_week: 0,
+        w_day: 0,
+        w_hour: 0,
+        w_minute: 0,
+        w_second: 0,
+        w_milliseconds: 0,
+    };
+    unsafe { GetLocalTime(&mut st) };
+    format!("{:02}:{:02}", st.w_hour % 24, st.w_minute % 60)
 }
 
 fn default_auto_save_mins() -> u64 {
@@ -140,6 +171,7 @@ struct ServerState {
     police_on: bool,
     ambient_on: bool,
     world_time: String,
+    world_second: u8,
     world_minute_ms: u32,
     world_weather: String,
     weather_name: String,
@@ -211,11 +243,12 @@ impl Default for ServerState {
             police_on: false,
             ambient_on: true,
             world_time: "12:00".into(),
+            world_second: 0,
             world_minute_ms: 2000,
             world_weather: String::new(),
             weather_name: String::new(),
             weather_mode: "random".into(),
-            weather_interval_mins: 15,
+            weather_interval_mins: 8,
             weather_next_secs: 0,
             weather_pool: default_weather_pool(),
             welcome_msg: String::new(),
@@ -284,6 +317,7 @@ impl ServerState {
             "policeOn": self.police_on,
             "ambientOn": self.ambient_on,
             "worldTime": self.world_time,
+            "worldSecond": self.world_second,
             "worldMinuteMs": self.world_minute_ms,
             "worldWeather": self.world_weather,
             "weatherName": self.weather_name,
@@ -359,7 +393,7 @@ fn load_ui_cfg() -> ServerUiConfig {
         c.weather_mode = "random".into();
     }
     if c.weather_interval_mins == 0 {
-        c.weather_interval_mins = 15;
+        c.weather_interval_mins = 8;
     }
     if c.weather_pool.is_empty() {
         c.weather_pool = default_weather_pool();
@@ -1355,11 +1389,13 @@ fn spawn_background_loops(
                     if let Some(w) = st_val.get("world") {
                         let hh = w.get("hour").and_then(Value::as_u64).unwrap_or(12);
                         let mm = w.get("minute").and_then(Value::as_u64).unwrap_or(0);
+                        let ss = w.get("second").and_then(Value::as_u64).unwrap_or(0);
                         s.world_time = w
                             .get("time")
                             .and_then(Value::as_str)
                             .map(str::to_string)
                             .unwrap_or_else(|| format!("{hh:02}:{mm:02}"));
+                        s.world_second = (ss % 60) as u8;
                         s.world_minute_ms = w
                             .get("ms_per_minute")
                             .and_then(Value::as_u64)
@@ -1382,7 +1418,7 @@ fn spawn_background_loops(
                         s.weather_interval_mins = w
                             .get("weather_interval_mins")
                             .and_then(Value::as_u64)
-                            .unwrap_or(15);
+                            .unwrap_or(8);
                         s.weather_next_secs = w
                             .get("weather_next_secs")
                             .and_then(Value::as_u64)
@@ -2411,6 +2447,69 @@ fn handle_cmd(
                     s.msg = format!("已随机切换全房天气：{name}");
                 }
                 Err(e) => st.lock().unwrap().msg = e,
+            }
+        }
+        "preset_dynamic_world" => {
+            let is_running = {
+                let mut s = st.lock().unwrap();
+                s.weather_mode = "random".into();
+                s.weather_interval_mins = 8;
+                s.world_minute_ms = 2000;
+                if s.weather_pool.is_empty() {
+                    s.weather_pool = default_weather_pool();
+                }
+                persist_world_to_toml(Path::new(&s.server_dir), &s);
+                s.running
+            };
+            save_ui_cfg(st);
+            if is_running {
+                let req = json!({
+                    "cmd": "world",
+                    "minute_ms": 2000,
+                    "weather_mode": "random",
+                    "weather": "random",
+                    "weather_interval_mins": 8,
+                    "weather_roll": true,
+                });
+                match run_ctl(st, req) {
+                    Ok(res) => {
+                        let name = res.get("weather_name").and_then(Value::as_str).unwrap_or("");
+                        let mut s = st.lock().unwrap();
+                        s.weather_name = name.to_string();
+                        s.msg = format!("已开启动态昼夜 (2000ms/分) + 自然变天（当前：{name}）");
+                    }
+                    Err(e) => st.lock().unwrap().msg = e,
+                }
+            } else {
+                st.lock().unwrap().msg = "已预设动态昼夜 + 每 8 分钟自然变天（启动专服立即生效）".into();
+            }
+        }
+        "sync_real_time" => {
+            let now_t = local_hhmm();
+            let is_running = {
+                let mut s = st.lock().unwrap();
+                s.world_time = now_t.clone();
+                s.world_second = 0;
+                s.world_minute_ms = 60_000;
+                s.weather_mode = "random".into();
+                persist_world_to_toml(Path::new(&s.server_dir), &s);
+                s.running
+            };
+            save_ui_cfg(st);
+            if is_running {
+                let req = json!({
+                    "cmd": "world",
+                    "time": now_t,
+                    "minute_ms": 60_000,
+                    "weather_mode": "random",
+                    "sync_real_time": true,
+                });
+                match run_ctl(st, req) {
+                    Ok(_) => st.lock().unwrap().msg = format!("已同步现实本地时间 {now_t}（1:1 实时流动 + 动态天气）"),
+                    Err(e) => st.lock().unwrap().msg = e,
+                }
+            } else {
+                st.lock().unwrap().msg = format!("已写入现实时间 {now_t} 与 1:1 流速（启动专服立即生效）");
             }
         }
         "togglePolice" => {
