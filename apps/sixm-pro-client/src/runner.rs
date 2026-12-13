@@ -68,6 +68,7 @@ pub struct UiCfg {
     pub hardware_profile: String,
     pub mfg_unlocker: bool,
     pub fg_launcher_override: bool,
+    pub source_label: String,
 }
 
 impl Default for UiCfg {
@@ -82,11 +83,94 @@ impl Default for UiCfg {
             hardware_profile: String::new(),
             mfg_unlocker: false,
             fg_launcher_override: false,
+            source_label: String::new(),
         }
     }
 }
 
+fn push_extra_env_if_absent(extra_env: &mut Vec<(String, String)>, k: &str, v: &str) {
+    let k = k.trim();
+    let v = v.trim();
+    if k.is_empty() || v.is_empty() {
+        return;
+    }
+    if !extra_env.iter().any(|(ek, _)| ek.eq_ignore_ascii_case(k)) {
+        extra_env.push((k.to_string(), v.to_string()));
+    }
+}
+
+fn parse_options_ini(root: &Path, cfg: &mut UiCfg) -> bool {
+    let Ok(text) = fs::read_to_string(root.join("options.ini")) else {
+        return false;
+    };
+    let mut read_any = false;
+    for line in text.lines() {
+        let stripped = line.split([';', '#']).next().unwrap_or("").trim();
+        if stripped.is_empty() {
+            continue;
+        }
+        let Some((k, v)) = stripped.split_once('=') else {
+            continue;
+        };
+        let key = k.trim().to_ascii_lowercase();
+        let val = v.trim().trim_matches(|c| matches!(c, '"' | '\'')).trim();
+        match key.as_str() {
+            "stream_budget" => {
+                if !val.is_empty()
+                    && !val.eq_ignore_ascii_case("default")
+                    && val.chars().all(|c| c.is_ascii_digit())
+                    && cfg.stream_budget.eq_ignore_ascii_case("default")
+                {
+                    cfg.stream_budget = val.to_string();
+                }
+                read_any = true;
+            }
+            "fsr_fg_version" => {
+                if !val.is_empty() && !val.eq_ignore_ascii_case("default") {
+                    push_extra_env_if_absent(&mut cfg.extra_env, "LARP_FSR_FG_VERSION", val);
+                }
+                read_any = true;
+            }
+            "frame_rate" => {
+                read_any = true;
+            }
+            _ => {}
+        }
+    }
+    read_any
+}
+
+fn parse_user_env(root: &Path, cfg: &mut UiCfg) -> bool {
+    let Ok(text) = fs::read_to_string(root.join("user.env")) else {
+        return false;
+    };
+    let mut merged_any = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+            continue;
+        }
+        let Some((k, v)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim().trim_matches(|c| matches!(c, '"' | '\'')).trim();
+        if key.to_ascii_uppercase().starts_with("LARP_") && !val.is_empty() {
+            push_extra_env_if_absent(&mut cfg.extra_env, key, val);
+            merged_any = true;
+        }
+    }
+    merged_any
+}
+
+pub fn is_script_launcher(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
+}
+
 pub fn ui_config(root: &Path) -> UiCfg {
+    let mut cfg = UiCfg::default();
     for name in [
         "larpcity-ui-config.json",
         "rx6750gre-ui-config.json",
@@ -108,7 +192,7 @@ pub fn ui_config(root: &Path) -> UiCfg {
             "series-s" => "series-s".to_string(),
             _ => "series-x".to_string(),
         };
-        return UiCfg {
+        cfg = UiCfg {
             console,
             stream_budget: s("stream_budget", "default"),
             skip_intro: b("skip_intro", false),
@@ -118,9 +202,26 @@ pub fn ui_config(root: &Path) -> UiCfg {
             hardware_profile: s("hardware_profile", ""),
             mfg_unlocker: b("mfg_unlocker", false),
             fg_launcher_override: b("fg_launcher_override", false),
+            source_label: name.to_string(),
         };
+        break;
     }
-    UiCfg::default()
+
+    let has_options = parse_options_ini(root, &mut cfg);
+    if cfg.source_label.is_empty() && has_options {
+        cfg.source_label = "options.ini".to_string();
+    }
+
+    let has_user_env = parse_user_env(root, &mut cfg);
+    if has_user_env {
+        if cfg.source_label.is_empty() {
+            cfg.source_label = "user.env".to_string();
+        } else if cfg.source_label == "options.ini" {
+            cfg.source_label = "options.ini + user.env".to_string();
+        }
+    }
+
+    cfg
 }
 
 pub fn cache_dir_of(root: &Path, cfg: &UiCfg) -> PathBuf {
@@ -441,5 +542,39 @@ mod tests {
     fn pid_alive_checks_self() {
         assert!(pid_alive(std::process::id()));
         assert!(!pid_alive(999_999));
+    }
+
+    #[test]
+    fn ui_config_reads_options_ini_and_user_env_without_breaking_online_isolation() {
+        let root = std::env::temp_dir().join("sixm_pro_runner_opts_env_test");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::write(
+            root.join("options.ini"),
+            "; comment\nframe_rate = 60\nstream_budget = 2500\nfsr_fg_version = 3.1\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("user.env"),
+            "# user overrides\nLARP_ALIAS_SHARE=0\nLARP_DATA_DIR=\"C:\\SneakyData\"\n",
+        )
+        .unwrap();
+
+        let cfg = ui_config(&root);
+        assert_eq!(cfg.source_label, "options.ini + user.env");
+        assert_eq!(cfg.stream_budget, "2500");
+        assert!(cfg.extra_env.iter().any(|(k, v)| k == "LARP_FSR_FG_VERSION" && v == "3.1"));
+        assert!(cfg.extra_env.iter().any(|(k, v)| k == "LARP_ALIAS_SHARE" && v == "0"));
+
+        let env_iso = build_launch_env(&root, &cfg, &root, true);
+        let data_val = env_iso
+            .iter()
+            .find(|(k, _)| k == "LARP_DATA_DIR")
+            .map(|(_, v)| v.as_str())
+            .unwrap();
+        assert_eq!(data_val, root.join("data-online").to_string_lossy());
+        assert!(is_script_launcher(Path::new("C:\\Game\\series-x.cmd")));
+        assert!(!is_script_launcher(Path::new("C:\\Game\\LarpCity-Launcher.exe")));
+        let _ = fs::remove_dir_all(&root);
     }
 }

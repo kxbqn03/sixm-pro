@@ -260,11 +260,13 @@
   }
   .h-chip i { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); display: inline-block; }
   .h-chip.ok { color: #b7f7dc; border-color: rgba(52, 211, 153, 0.3); background: rgba(52, 211, 153, 0.08); }
-  .h-chip.ok i { background: var(--emerald); box-shadow: 0 0 8px var(--emerald); }
+  .h-chip.ok i { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
   .h-chip.warn { color: #fde68a; border-color: rgba(245, 158, 11, 0.34); background: rgba(245, 158, 11, 0.09); }
-  .h-chip.warn i { background: var(--amber); box-shadow: 0 0 8px var(--amber); }
+  .h-chip.warn i { background: var(--warn); box-shadow: 0 0 8px var(--warn); }
   .h-chip.bad { color: #fecaca; border-color: rgba(248, 113, 113, 0.35); background: rgba(248, 113, 113, 0.09); }
-  .h-chip.bad i { background: var(--red); box-shadow: 0 0 8px var(--red); }
+  .h-chip.bad i { background: var(--bad); box-shadow: 0 0 8px var(--bad); }
+  .h-chip.clickable { cursor: pointer; }
+  .h-chip.clickable:hover { border-color: var(--border-hi); filter: brightness(1.12); }
   .log-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
   .log-chip {
     padding: 5px 11px; border-radius: 999px; border: 1px solid var(--border);
@@ -398,6 +400,16 @@
             </div>
           </div>
 
+          <div class="card" id="frpcMissingBanner" style="display:none;border-color:rgba(251,191,36,0.45);background:linear-gradient(135deg,rgba(245,158,11,0.18),rgba(234,88,12,0.10))">
+            <div class="card-head" style="margin-bottom:0;align-items:center">
+              <div>
+                <div class="card-title" style="color:#fde68a">未检测到 frpc.exe 穿透组件</div>
+                <div class="card-sub">外网联机需要官方 frpc.exe；点击右侧即可通过国内镜像一键下载并安装到专服目录。</div>
+              </div>
+              <button class="btn amber" id="btnInstallFrpcOverview">一键下载安装 frpc.exe</button>
+            </div>
+          </div>
+
           <div class="grid-4">
             <div class="kpi">
               <div class="kpi-lbl">CPU 实时占用</div>
@@ -424,7 +436,7 @@
           <div class="health-strip" id="healthStrip">
             <span class="h-chip" id="hcSrvExe"><i></i>专服核心：检测中</span>
             <span class="h-chip" id="hcControl"><i></i>控制通道：待连接</span>
-            <span class="h-chip" id="hcFrpc"><i></i>穿透 frpc：未启动</span>
+            <span class="h-chip clickable" id="hcFrpc" title="点击切换到穿透与开服包页面"><i></i>穿透 frpc：未启动</span>
             <span class="h-chip" id="hcPort"><i></i>端口校验：待检查</span>
             <span class="h-chip" id="hcSnap"><i></i>滚动快照：—</span>
           </div>
@@ -861,7 +873,7 @@
 
     <footer class="footer-bar">
       <div id="msg">准备就绪</div>
-      <div>SixM Pro Server · v<span id="lblFootVer">1.3.3</span></div>
+      <div>SixM Pro Server · v<span id="lblFootVer">1.3.4</span></div>
     </footer>
   </div>
 
@@ -1044,7 +1056,20 @@
   $('#btnPickDir').onclick = () => send('pickServerDir');
   $('#btnOpenDir').onclick = () => send('openDir');
   $('#btnFirewall').onclick = () => send('firewall');
-  $('#btnFrpc').onclick = () => send('toggleFrpc');
+  $('#btnFrpc').onclick = () => {
+    if (!lastState?.hasFrpcExe && !lastState?.frpcRunning) {
+      send('chmlInstallFrpc');
+    } else {
+      send('toggleFrpc');
+    }
+  };
+  if ($('#btnInstallFrpcOverview')) $('#btnInstallFrpcOverview').onclick = () => send('chmlInstallFrpc');
+  if ($('#hcFrpc')) {
+    $('#hcFrpc').onclick = () => {
+      const tBtn = document.querySelector('.nav-btn[data-tab="tunnel"]');
+      if (tBtn) tBtn.click();
+    };
+  }
   $('#btnSaveWorld').onclick = () => send('saveWorld');
   $('#btnPolice').onclick = () => send('togglePolice');
   $('#btnExport').onclick = () => send('exportBundle');
@@ -1291,7 +1316,7 @@
     if (!s) return;
     lastState = s;
     try {
-      setText('#lblFootVer', s.version || '1.3.3');
+      setText('#lblFootVer', s.version || '1.3.4');
       const updBanner = $('#selfUpdBanner');
       if (updBanner) {
         const hasUpd = !!s.selfUpdateAvailable;
@@ -1417,16 +1442,30 @@
 
       const frpcEl = $('#kChmlFrpc');
       setValTxt(frpcEl, chml.launcher_running ? '启动器托管中' : (s.frpcRunning ? '运行中' : (s.hasFrpcExe ? '就绪未启' : '缺 frpc.exe')));
-      setClass(frpcEl, 'kpi-num ' + ((chml.launcher_running || s.frpcRunning) ? 'ok' : ''));
+      setClass(frpcEl, 'kpi-num ' + ((chml.launcher_running || s.frpcRunning) ? 'ok' : (!s.hasFrpcExe ? 'warn' : '')));
+
+      const installingFrpc = !!chml.installing_frpc;
+      const needFrpc = !s.hasFrpcExe && !s.frpcRunning;
+
+      const frpcBanner = $('#frpcMissingBanner');
+      if (frpcBanner) {
+        frpcBanner.style.display = (!s.hasFrpcExe && !chml.launcher_running) ? 'block' : 'none';
+      }
+      const instOvBtn = $('#btnInstallFrpcOverview');
+      if (instOvBtn) {
+        instOvBtn.disabled = installingFrpc;
+        setValTxt(instOvBtn, installingFrpc ? '正在下载安装 frpc…' : '一键下载安装 frpc.exe');
+      }
 
       const frpcBtn = $('#btnFrpc');
-      frpcBtn.disabled = !s.hasFrpcExe && !s.frpcRunning;
-      setValTxt(frpcBtn, s.frpcRunning ? '停止 frpc' : (s.hasFrpcExe ? '启动 frpc' : '需安装 frpc'));
-      setClass(frpcBtn, 'btn sm ' + (s.frpcRunning ? 'danger' : 'emerald'));
+      frpcBtn.disabled = installingFrpc;
+      setValTxt(frpcBtn, installingFrpc ? '安装中…' : (s.frpcRunning ? '停止 frpc' : (s.hasFrpcExe ? '启动 frpc' : '一键下载 frpc')));
+      setClass(frpcBtn, 'btn sm ' + (s.frpcRunning ? 'danger' : (needFrpc ? 'amber' : 'emerald')));
 
       const instBtn = $('#btnInstallFrpc');
-      instBtn.disabled = !!chml.installing_frpc;
-      setValTxt(instBtn, chml.installing_frpc ? '安装中…' : (s.hasFrpcExe ? 'frpc 已就绪' : '安装 frpc'));
+      instBtn.disabled = installingFrpc;
+      setValTxt(instBtn, installingFrpc ? '安装中…' : (s.hasFrpcExe ? 'frpc 已就绪' : '一键下载 frpc'));
+      setClass(instBtn, 'btn sm' + (!s.hasFrpcExe ? ' amber' : ''));
 
       const statusEl = $('#lblChmlStatus');
       setValTxt(statusEl, chml.status_text || '未读取登录');

@@ -39,7 +39,7 @@ struct FavoriteRoom {
 struct ClientConfig {
     root: String,
     host: String,
-    preset: String,
+    custom_launcher: String,
     game: String,
     isolate_save: bool,
     history: Vec<String>,
@@ -50,7 +50,8 @@ struct ClientConfig {
 struct ClientState {
     root: String,
     host: String,
-    preset: String,
+    custom_launcher: String,
+    launcher_source: String,
     game: String,
     room: String,
     locals: Vec<String>,
@@ -91,7 +92,8 @@ impl Default for ClientState {
         Self {
             root: String::new(),
             host: String::new(),
-            preset: "series-x".into(),
+            custom_launcher: String::new(),
+            launcher_source: "跟随玩家游戏层配置".into(),
             game: String::new(),
             room: String::new(),
             locals: Vec::new(),
@@ -137,7 +139,8 @@ impl ClientState {
             "version": APP_VERSION,
             "root": self.root,
             "host": self.host,
-            "preset": self.preset,
+            "customLauncher": self.custom_launcher,
+            "launcherSource": self.launcher_source,
             "game": self.game,
             "room": self.room,
             "locals": self.locals,
@@ -206,7 +209,7 @@ fn save_config(st: &Arc<Mutex<ClientState>>) {
         ClientConfig {
             root: s.root.clone(),
             host: s.host.clone(),
-            preset: s.preset.clone(),
+            custom_launcher: s.custom_launcher.clone(),
             game: s.game.clone(),
             isolate_save: s.isolate_save,
             history: s.history.clone(),
@@ -397,13 +400,29 @@ fn refresh(st: &Arc<Mutex<ClientState>>, lan_cache: &Arc<Mutex<Vec<DiscoveredLan
     .display()
     .to_string();
 
+    let launcher_source = {
+        let custom = st.lock().unwrap().custom_launcher.clone();
+        let custom_p = PathBuf::from(&custom);
+        if !custom.trim().is_empty() && custom_p.is_file() {
+            let fname = custom_p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("自定义启动器");
+            format!("外部启动器 · {fname}")
+        } else if !cfg.source_label.is_empty() {
+            format!("跟随配置 · {}", cfg.source_label)
+        } else {
+            "跟随玩家游戏层配置".into()
+        }
+    };
+
     if let Ok(mut s) = st.lock() {
         s.host = host.map(runner::Host::label).unwrap_or("").to_string();
         s.core = core;
         s.ver = ver;
         s.game = game;
         s.running = running;
-        s.preset = cfg.console;
+        s.launcher_source = launcher_source;
         s.lan_rooms = lan_rooms;
         if s.cache_dir != cache_dir
             || s.online_save_dir != online_save_dir
@@ -740,25 +759,118 @@ fn do_join(st: &Arc<Mutex<ClientState>>) -> bool {
 }
 
 fn launch_game(st: &Arc<Mutex<ClientState>>, lan_cache: &Arc<Mutex<Vec<DiscoveredLanRoom>>>) {
-    let (root_s, host_s, game_s, isolate_save) = {
+    let (root_s, host_s, game_s, isolate_save, custom_launcher) = {
         let s = st.lock().unwrap();
-        (s.root.clone(), s.host.clone(), s.game.clone(), s.isolate_save)
+        (
+            s.root.clone(),
+            s.host.clone(),
+            s.game.clone(),
+            s.isolate_save,
+            s.custom_launcher.clone(),
+        )
     };
     let root = PathBuf::from(&root_s);
+    if !root_s.is_empty() && runner::detect_host(&root).is_some() {
+        if !core_dll(&root).is_file() || !host_dll(&root).is_file() {
+            if let Err(e) = install_embedded(&root) {
+                if let Ok(mut s) = st.lock() {
+                    s.msg = e;
+                }
+                return;
+            }
+        }
+        if isolate_save {
+            match isolate::prepare_online_data(&root) {
+                Ok(m) => append_log(st, m),
+                Err(e) => {
+                    if let Ok(mut s) = st.lock() {
+                        s.msg = e;
+                    }
+                    return;
+                }
+            }
+            if let Some(note) = isolate::ensure_freemode_for_online() {
+                append_log(st, note);
+            }
+        }
+    }
+
+    let custom_path = PathBuf::from(custom_launcher.trim());
+    if !custom_launcher.trim().is_empty() {
+        if !custom_path.is_file() {
+            if let Ok(mut s) = st.lock() {
+                s.msg = format!("指定的游戏启动器不存在：{}", custom_path.display());
+            }
+            return;
+        }
+        if let Some(h) = runner::any_host_running() {
+            if let Ok(mut s) = st.lock() {
+                s.msg = format!("{} 已在运行中", h.process());
+            }
+            return;
+        }
+        let work_dir = custom_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| root.clone());
+        let mut cmd = if runner::is_script_launcher(&custom_path) {
+            let mut c = Command::new("cmd.exe");
+            c.args(["/C", &custom_path.to_string_lossy()]);
+            c
+        } else {
+            Command::new(&custom_path)
+        };
+        if !work_dir.as_os_str().is_empty() && work_dir.is_dir() {
+            cmd.current_dir(&work_dir);
+        }
+        if !root_s.is_empty() && root.is_dir() {
+            let control = isolate::control_file(&root);
+            let logs = root.join("logs");
+            let _ = fs::create_dir_all(&logs);
+            let _ = fs::write(&control, "");
+            let _ = fs::create_dir_all(root.join("cache"));
+            cmd.env("LARP_CONTROL", &control);
+            cmd.env("LARP_CACHE_DIR", root.join("cache"));
+            if isolate_save {
+                cmd.env("LARP_DATA_DIR", isolate::online_data_root(&root));
+            }
+        }
+        let fname = custom_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("游戏启动器")
+            .to_string();
+        match cmd.spawn() {
+            Ok(child) => {
+                append_log(
+                    st,
+                    format!("已启动玩家配置的游戏启动器：{fname} (pid {})", child.id()),
+                );
+                if let Ok(mut s) = st.lock() {
+                    s.own_pid = Some(child.id());
+                    s.msg = format!("已拉起游戏启动器 {fname}（PID {}）", child.id());
+                }
+                scan_paths(st);
+            }
+            Err(e) => {
+                let msg = format!("拉起游戏启动器失败：{e}");
+                append_log(st, msg.clone());
+                if let Ok(mut s) = st.lock() {
+                    s.msg = msg;
+                }
+            }
+        }
+        refresh(st, lan_cache);
+        return;
+    }
+
     let Some(host) = runner::host_of(&host_s) else {
         if let Ok(mut s) = st.lock() {
             s.msg = "未识别宿主目录，请选择包含 bin\\larp.exe 或 vodka.exe 的目录".into();
         }
         return;
     };
-    if !core_dll(&root).is_file() || !host_dll(&root).is_file() {
-        if let Err(e) = install_embedded(&root) {
-            if let Ok(mut s) = st.lock() {
-                s.msg = e;
-            }
-            return;
-        }
-    }
     let game = PathBuf::from(&game_s);
     if game_s.is_empty() || !game.is_file() {
         if let Ok(mut s) = st.lock() {
@@ -771,21 +883,6 @@ fn launch_game(st: &Arc<Mutex<ClientState>>, lan_cache: &Arc<Mutex<Vec<Discovere
             s.msg = format!("{} 已在运行中", h.process());
         }
         return;
-    }
-
-    if isolate_save {
-        match isolate::prepare_online_data(&root) {
-            Ok(m) => append_log(st, m),
-            Err(e) => {
-                if let Ok(mut s) = st.lock() {
-                    s.msg = e;
-                }
-                return;
-            }
-        }
-        if let Some(note) = isolate::ensure_freemode_for_online() {
-            append_log(st, note);
-        }
     }
 
     let cfg = runner::ui_config(&root);
@@ -829,14 +926,19 @@ fn launch_game(st: &Arc<Mutex<ClientState>>, lan_cache: &Arc<Mutex<Vec<Discovere
         cmd.arg("-skipToIIS");
     }
 
+    let src_note = if cfg.source_label.is_empty() {
+        "游戏层默认".to_string()
+    } else {
+        cfg.source_label.clone()
+    };
     match cmd.spawn() {
         Ok(child) => {
             append_log(
                 st,
                 format!(
-                    "已通过 {} 启动联机（preset={}, 独立存档={}）pid {}",
+                    "已按玩家启动器配置启动 {}（配置源={}, 独立存档={}）pid {}",
                     host.label(),
-                    cfg.console,
+                    src_note,
                     if isolate_save { "开启" } else { "关闭" },
                     child.id()
                 ),
@@ -940,6 +1042,37 @@ fn handle_cmd(
                 }
             });
         }
+        "pickLauncher" => {
+            let st2 = Arc::clone(st);
+            let lan2 = Arc::clone(lan_cache);
+            std::thread::spawn(move || {
+                let picked = rfd::FileDialog::new()
+                    .set_title("选择玩家自己的游戏启动器 (.exe / .cmd / .bat)")
+                    .add_filter("游戏启动器", &["exe", "cmd", "bat"])
+                    .pick_file();
+                if let Some(p) = picked {
+                    let path_s = p.display().to_string();
+                    {
+                        let mut s = st2.lock().unwrap();
+                        s.custom_launcher = path_s.clone();
+                        s.msg = format!("已指定游戏启动器：{path_s}");
+                    }
+                    append_log(&st2, format!("设置外部游戏启动器：{path_s}"));
+                    refresh(&st2, &lan2);
+                    save_config(&st2);
+                }
+            });
+        }
+        "clearLauncher" => {
+            {
+                let mut s = st.lock().unwrap();
+                s.custom_launcher.clear();
+                s.msg = "已恢复自动跟随玩家游戏层启动配置".into();
+            }
+            append_log(st, "已恢复自动跟随玩家游戏层启动配置");
+            refresh(st, lan_cache);
+            save_config(st);
+        }
         "detect" => match runner::detect_root() {
             Some(p) => set_root(st, lan_cache, p),
             None => {
@@ -956,10 +1089,14 @@ fn handle_cmd(
             do_join(st);
         }
         "launchJoin" => {
+            let raw_room = st.lock().unwrap().room.clone();
+            if let Ok((addr, None)) = room::parse_room_target(&raw_room) {
+                let _ = isolate::write_pending_join(&addr);
+            }
             launch_game(st, lan_cache);
             let st2 = Arc::clone(st);
             std::thread::spawn(move || {
-                for _ in 0..80 {
+                for _ in 0..160 {
                     std::thread::sleep(std::time::Duration::from_millis(500));
                     runner::invalidate_proc_cache();
                     if runner::any_host_running().is_some() {
@@ -1212,6 +1349,7 @@ fn main() {
     let (_, ram_total_mb, _) = sysinfo::read_memory_mb();
 
     let mut initial = ClientState::default();
+    initial.custom_launcher = cfg.custom_launcher;
     initial.game = cfg.game;
     initial.isolate_save = cfg.isolate_save;
     initial.history = cfg.history;

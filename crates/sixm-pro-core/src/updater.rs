@@ -27,7 +27,7 @@ pub struct ReleaseInfo {
     pub assets: Vec<ReleaseAsset>,
 }
 
-/// API 元数据请求客户端（18s 超时）。
+/// API 元数据请求客户端（6s 建连 / 18s 全局超时）。
 pub fn http_agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
@@ -38,13 +38,14 @@ pub fn http_agent() -> &'static ureq::Agent {
         ureq::Agent::config_builder()
             .tls_config(tls)
             .user_agent("SixM-Pro/1.0")
+            .timeout_connect(Some(Duration::from_secs(6)))
             .timeout_global(Some(Duration::from_secs(18)))
             .build()
             .into()
     })
 }
 
-/// 大文件/安装包下载客户端（120s 超时，确保国内镜像下载 ~15 MiB EXE 不会超时）。
+/// 大文件/安装包下载客户端（8s 建连 / 120s 全局超时，确保国内镜像下载 ~15 MiB EXE 不会超时）。
 pub fn download_agent() -> &'static ureq::Agent {
     static DL_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     DL_AGENT.get_or_init(|| {
@@ -55,6 +56,7 @@ pub fn download_agent() -> &'static ureq::Agent {
         ureq::Agent::config_builder()
             .tls_config(tls)
             .user_agent("SixM-Pro/1.0")
+            .timeout_connect(Some(Duration::from_secs(8)))
             .timeout_global(Some(Duration::from_secs(120)))
             .build()
             .into()
@@ -75,15 +77,20 @@ pub fn is_newer_tag(remote: &str, current: &str) -> bool {
     parse_semver(remote) > parse_semver(current)
 }
 
+/// 为 `github.com` 链接生成候选 URL：国内镜像优先，直连兜底。
+pub fn mirror_candidates(url: &str) -> Vec<String> {
+    if url.starts_with("https://github.com/") {
+        let mut out: Vec<String> = GITHUB_MIRRORS.iter().map(|m| format!("{m}{url}")).collect();
+        out.push(url.to_string());
+        out
+    } else {
+        vec![url.to_string()]
+    }
+}
+
 pub fn get_text_with_mirror(url: &str) -> Result<String, String> {
     let mut last_err = String::new();
-    let candidates = std::iter::once(url.to_string()).chain(
-        GITHUB_MIRRORS
-            .iter()
-            .filter(|_| url.starts_with("https://github.com/"))
-            .map(|m| format!("{m}{url}")),
-    );
-    for candidate in candidates {
+    for candidate in mirror_candidates(url) {
         match http_agent()
             .get(&candidate)
             .header("Accept", "application/vnd.github+json")
@@ -101,13 +108,7 @@ pub fn get_text_with_mirror(url: &str) -> Result<String, String> {
 
 pub fn download_bytes_with_mirror(url: &str) -> Result<Vec<u8>, String> {
     let mut last_err = String::new();
-    let candidates = std::iter::once(url.to_string()).chain(
-        GITHUB_MIRRORS
-            .iter()
-            .filter(|_| url.starts_with("https://github.com/"))
-            .map(|m| format!("{m}{url}")),
-    );
-    for candidate in candidates {
+    for candidate in mirror_candidates(url) {
         match download_agent().get(&candidate).call() {
             Ok(resp) => {
                 let mut buf = Vec::new();
@@ -387,5 +388,21 @@ mod tests {
         assert_eq!(rel.tag, "v1.3.3");
         assert!(rel.assets.iter().any(|a| a.name == "SixM-Pro-Client-v1.3.3.exe"));
         assert!(rel.assets.iter().any(|a| a.name == "SixM-Pro-Server-v1.3.3.exe"));
+    }
+
+    #[test]
+    fn github_candidates_prefer_mirrors_and_fallback_direct() {
+        let raw = "https://github.com/fatedier/frp/releases/download/v0.51.2/frp_0.51.2_windows_amd64.zip";
+        let cands = mirror_candidates(raw);
+        assert_eq!(
+            cands,
+            vec![
+                format!("https://ghfast.top/{raw}"),
+                format!("https://gh-proxy.com/{raw}"),
+                raw.to_string(),
+            ]
+        );
+        let api = "https://api.github.com/repos/kxbqn03/sixm-pro/releases/latest";
+        assert_eq!(mirror_candidates(api), vec![api.to_string()]);
     }
 }
