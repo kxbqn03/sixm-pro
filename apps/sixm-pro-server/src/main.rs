@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+#![recursion_limit = "256"]
 
 //! SixM Pro 独立服务器控制台（专为 i7-9750H + 16GB 笔记本 / 独立主机优化）
 //!
@@ -27,6 +28,32 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const ABOVE_NORMAL_PRIORITY_CLASS: u32 = 0x0000_8000;
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+fn default_weather_pool() -> Vec<String> {
+    vec![
+        "extrasunny".into(),
+        "clear".into(),
+        "clouds".into(),
+        "overcast".into(),
+        "clearing".into(),
+        "foggy".into(),
+        "smog".into(),
+        "rain".into(),
+        "thunder".into(),
+    ]
+}
+
+fn default_minute_ms() -> u32 {
+    2000
+}
+
+fn default_weather_mode() -> String {
+    "random".into()
+}
+
+fn default_weather_interval_mins() -> u64 {
+    15
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct ServerUiConfig {
@@ -37,6 +64,15 @@ struct ServerUiConfig {
     auto_beacon: bool,
     selected_tunnel: String,
     chml_node: String,
+    #[serde(default = "default_minute_ms")]
+    world_minute_ms: u32,
+    #[serde(default = "default_weather_mode")]
+    weather_mode: String,
+    world_weather: String,
+    #[serde(default = "default_weather_interval_mins")]
+    weather_interval_mins: u64,
+    #[serde(default = "default_weather_pool")]
+    weather_pool: Vec<String>,
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -83,7 +119,13 @@ struct ServerState {
     police_on: bool,
     ambient_on: bool,
     world_time: String,
+    world_minute_ms: u32,
     world_weather: String,
+    weather_name: String,
+    weather_mode: String,
+    weather_interval_mins: u64,
+    weather_next_secs: u64,
+    weather_pool: Vec<String>,
     fingerprint: String,
     players: Vec<PlayerRow>,
     bans: Vec<BanRow>,
@@ -126,7 +168,13 @@ impl Default for ServerState {
             police_on: false,
             ambient_on: true,
             world_time: "12:00".into(),
+            world_minute_ms: 2000,
             world_weather: String::new(),
+            weather_name: String::new(),
+            weather_mode: "random".into(),
+            weather_interval_mins: 15,
+            weather_next_secs: 0,
+            weather_pool: default_weather_pool(),
             fingerprint: String::new(),
             players: Vec::new(),
             bans: Vec::new(),
@@ -171,7 +219,13 @@ impl ServerState {
             "policeOn": self.police_on,
             "ambientOn": self.ambient_on,
             "worldTime": self.world_time,
+            "worldMinuteMs": self.world_minute_ms,
             "worldWeather": self.world_weather,
+            "weatherName": self.weather_name,
+            "weatherMode": self.weather_mode,
+            "weatherIntervalMins": self.weather_interval_mins,
+            "weatherNextSecs": self.weather_next_secs,
+            "weatherPool": self.weather_pool,
             "fingerprint": self.fingerprint,
             "players": self.players,
             "bans": self.bans,
@@ -214,6 +268,18 @@ fn load_ui_cfg() -> ServerUiConfig {
     if !text.contains("auto_beacon") {
         c.auto_beacon = true;
     }
+    if !text.contains("world_minute_ms") {
+        c.world_minute_ms = 2000;
+    }
+    if !text.contains("weather_mode") || c.weather_mode.trim().is_empty() {
+        c.weather_mode = "random".into();
+    }
+    if c.weather_interval_mins == 0 {
+        c.weather_interval_mins = 15;
+    }
+    if c.weather_pool.is_empty() {
+        c.weather_pool = default_weather_pool();
+    }
     c
 }
 
@@ -228,6 +294,11 @@ fn save_ui_cfg(st: &Arc<Mutex<ServerState>>) {
             auto_beacon: s.auto_beacon,
             selected_tunnel: s.chml.selected_tunnel.clone(),
             chml_node: s.chml.selected_node.clone(),
+            world_minute_ms: s.world_minute_ms,
+            weather_mode: s.weather_mode.clone(),
+            world_weather: s.weather_name.clone(),
+            weather_interval_mins: s.weather_interval_mins,
+            weather_pool: s.weather_pool.clone(),
         }
     };
     let p = config_path();
@@ -289,6 +360,38 @@ fn detect_server_dir() -> Option<PathBuf> {
     None
 }
 
+fn persist_world_to_toml(dir: &Path, s: &ServerState) {
+    let toml_path = dir.join("server.toml");
+    if !toml_path.is_file() {
+        return;
+    }
+    let mut doc = ctl::TomlDoc::load(&toml_path);
+    doc.set_top_raw("time", &json!(s.world_time).to_string());
+    doc.set_top_raw("minute_ms", &s.world_minute_ms.to_string());
+    doc.set_top_raw("ambient", if s.ambient_on { "true" } else { "false" });
+    doc.set_top_raw("weather_mode", &json!(s.weather_mode).to_string());
+    doc.set_top_raw(
+        "weather_interval_mins",
+        &s.weather_interval_mins.clamp(1, 120).to_string(),
+    );
+    let pool_json = serde_json::to_string(&s.weather_pool).unwrap_or_else(|_| "[]".into());
+    doc.set_top_raw("weather_pool", &pool_json);
+    match s.weather_mode.as_str() {
+        "native" => doc.set_top_raw("weather", "\"\""),
+        "random" => doc.set_top_raw("weather", "\"random\""),
+        "fixed" => {
+            let w = if s.weather_name.trim().is_empty() {
+                "clear"
+            } else {
+                s.weather_name.trim()
+            };
+            doc.set_top_raw("weather", &json!(w).to_string());
+        }
+        _ => {}
+    }
+    let _ = doc.save(&toml_path);
+}
+
 fn ensure_server_toml(dir: &Path, st: &Arc<Mutex<ServerState>>) -> Result<(), String> {
     let exe = dir.join("sixm-server.exe");
     if !exe.is_file() {
@@ -317,7 +420,13 @@ fn ensure_server_toml(dir: &Path, st: &Arc<Mutex<ServerState>>) -> Result<(), St
     if doc.get_top_str("max_players").is_none() {
         doc.set_top_raw("max_players", "32");
     }
-    doc.save(&toml_path)
+    doc.save(&toml_path)?;
+    if let Ok(s) = st.lock() {
+        if doc.get_top_str("weather_mode").is_none() {
+            persist_world_to_toml(dir, &s);
+        }
+    }
+    Ok(())
 }
 
 fn sync_toml_into_state(st: &Arc<Mutex<ServerState>>) {
@@ -336,6 +445,19 @@ fn sync_toml_into_state(st: &Arc<Mutex<ServerState>>) {
         .get_top_str("max_players")
         .and_then(|v| v.parse::<u32>().ok())
         .unwrap_or(32);
+    let toml_time = doc.get_top_str("time");
+    let toml_min_ms = doc.get_top_str("minute_ms").and_then(|v| v.parse::<u32>().ok());
+    let toml_ambient = doc.get_top_str("ambient").and_then(|v| match v.as_str() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    });
+    let toml_wmode = doc.get_top_str("weather_mode");
+    let toml_w = doc.get_top_str("weather");
+    let toml_wint = doc
+        .get_top_str("weather_interval_mins")
+        .and_then(|v| v.parse::<u64>().ok());
+    let toml_wpool = doc.get_top_str_list("weather_pool");
     let lan_ip = lan_beacon::primary_lan_ipv4()
         .map(|ip| ip.to_string())
         .unwrap_or_else(|| "127.0.0.1".into());
@@ -351,6 +473,42 @@ fn sync_toml_into_state(st: &Arc<Mutex<ServerState>>) {
     s.control_addr = control;
     if !s.running {
         s.max_players = max_p;
+        if let Some(t) = toml_time {
+            if !t.is_empty() {
+                s.world_time = t;
+            }
+        }
+        if let Some(ms) = toml_min_ms {
+            s.world_minute_ms = ms;
+        }
+        if let Some(a) = toml_ambient {
+            s.ambient_on = a;
+        }
+        if let Some(m) = toml_wmode {
+            if !m.is_empty() {
+                s.weather_mode = m;
+            }
+        } else if let Some(ref w) = toml_w {
+            if w.eq_ignore_ascii_case("random") {
+                s.weather_mode = "random".into();
+            } else if !w.is_empty() {
+                s.weather_mode = "fixed".into();
+                s.weather_name = w.clone();
+            }
+        }
+        if let Some(w) = toml_w {
+            if !w.is_empty() && !w.eq_ignore_ascii_case("random") {
+                s.weather_name = w;
+            }
+        }
+        if let Some(mins) = toml_wint {
+            s.weather_interval_mins = mins.clamp(1, 120);
+        }
+        if let Some(pool) = toml_wpool {
+            if !pool.is_empty() {
+                s.weather_pool = pool;
+            }
+        }
     }
     s.lan_addr = lan_addr;
     for t in &mut s.chml.tunnels {
@@ -882,8 +1040,50 @@ fn spawn_background_loops(st: Arc<Mutex<ServerState>>, handles: Arc<Mutex<Runtim
                         .unwrap_or("")
                         .to_string();
                     if let Some(w) = st_val.get("world") {
-                        s.world_time = w.get("time").and_then(Value::as_str).unwrap_or("12:00").to_string();
-                        s.world_weather = w.get("weather").and_then(Value::as_str).unwrap_or("").to_string();
+                        let hh = w.get("hour").and_then(Value::as_u64).unwrap_or(12);
+                        let mm = w.get("minute").and_then(Value::as_u64).unwrap_or(0);
+                        s.world_time = w
+                            .get("time")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                            .unwrap_or_else(|| format!("{hh:02}:{mm:02}"));
+                        s.world_minute_ms = w
+                            .get("ms_per_minute")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(2000) as u32;
+                        s.world_weather = w
+                            .get("weather")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        s.weather_name = w
+                            .get("weather_name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        s.weather_mode = w
+                            .get("weather_mode")
+                            .and_then(Value::as_str)
+                            .unwrap_or("native")
+                            .to_string();
+                        s.weather_interval_mins = w
+                            .get("weather_interval_mins")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(15);
+                        s.weather_next_secs = w
+                            .get("weather_next_secs")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        if let Some(arr) = w.get("weather_pool").and_then(Value::as_array) {
+                            let pool: Vec<String> = arr
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_string)
+                                .collect();
+                            if !pool.is_empty() {
+                                s.weather_pool = pool;
+                            }
+                        }
                         s.ambient_on = w.get("ambient").and_then(Value::as_bool).unwrap_or(true);
                     }
                 } else if !online {
@@ -1559,17 +1759,73 @@ fn handle_cmd(
         "setWorld" => {
             let v: Value = serde_json::from_str(value).unwrap_or(Value::Null);
             let mut req = json!({"cmd": "world"});
-            if let Some(t) = v.get("time").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
-                req["time"] = json!(t.trim());
+            let (dir_s, is_running) = {
+                let mut s = st.lock().unwrap();
+                if let Some(t) = v.get("time").and_then(Value::as_str).filter(|t| !t.trim().is_empty()) {
+                    let t = t.trim().to_string();
+                    s.world_time = t.clone();
+                    req["time"] = json!(t);
+                }
+                if let Some(ms) = v.get("minute_ms").and_then(Value::as_u64) {
+                    s.world_minute_ms = ms as u32;
+                    req["minute_ms"] = json!(ms);
+                }
+                if let Some(a) = v.get("ambient").and_then(Value::as_bool) {
+                    s.ambient_on = a;
+                    req["ambient"] = json!(a);
+                }
+                if let Some(m) = v.get("weather_mode").and_then(Value::as_str).filter(|m| !m.trim().is_empty()) {
+                    let m = m.trim().to_string();
+                    s.weather_mode = m.clone();
+                    req["weather_mode"] = json!(m);
+                }
+                if let Some(w) = v.get("weather").and_then(Value::as_str) {
+                    let w = w.trim().to_string();
+                    if s.weather_mode == "fixed" {
+                        s.weather_name = if w.is_empty() { "clear".into() } else { w.clone() };
+                    }
+                    req["weather"] = json!(w);
+                }
+                if let Some(mins) = v.get("weather_interval_mins").and_then(Value::as_u64) {
+                    let clamped = mins.clamp(1, 120);
+                    s.weather_interval_mins = clamped;
+                    req["weather_interval_mins"] = json!(clamped);
+                }
+                if let Some(arr) = v.get("weather_pool").and_then(Value::as_array) {
+                    let pool: Vec<String> = arr
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(|x| x.trim().to_string())
+                        .filter(|x| !x.is_empty())
+                        .collect();
+                    if !pool.is_empty() {
+                        s.weather_pool = pool.clone();
+                        req["weather_pool"] = json!(pool);
+                    }
+                }
+                persist_world_to_toml(Path::new(&s.server_dir), &s);
+                (s.server_dir.clone(), s.running)
+            };
+            save_ui_cfg(st);
+            let _ = dir_s;
+            if is_running {
+                match run_ctl(st, req) {
+                    Ok(_) => st.lock().unwrap().msg = "世界与天气设置已广播全房并持久化".into(),
+                    Err(e) => st.lock().unwrap().msg = e,
+                }
+            } else {
+                st.lock().unwrap().msg = "已保存世界与天气设置到 server.toml（启动专服即生效）".into();
             }
-            if let Some(w) = v.get("weather").and_then(Value::as_str) {
-                req["weather"] = json!(w.trim());
-            }
-            if let Some(a) = v.get("ambient").and_then(Value::as_bool) {
-                req["ambient"] = json!(a);
-            }
-            match run_ctl(st, req) {
-                Ok(_) => st.lock().unwrap().msg = "世界状态已即时广播给全房玩家".into(),
+        }
+        "rollWeather" => {
+            match run_ctl(st, json!({"cmd": "world", "weather_mode": "random", "weather_roll": true})) {
+                Ok(res) => {
+                    let name = res.get("weather_name").and_then(Value::as_str).unwrap_or("");
+                    let mut s = st.lock().unwrap();
+                    s.weather_mode = "random".into();
+                    s.weather_name = name.to_string();
+                    s.msg = format!("已随机切换全房天气：{name}");
+                }
                 Err(e) => st.lock().unwrap().msg = e,
             }
         }
@@ -1675,6 +1931,11 @@ fn main() {
     initial.auto_beacon = cfg.auto_beacon;
     initial.chml.selected_tunnel = cfg.selected_tunnel;
     initial.chml.selected_node = cfg.chml_node;
+    initial.world_minute_ms = cfg.world_minute_ms;
+    initial.weather_mode = cfg.weather_mode;
+    initial.weather_name = cfg.world_weather;
+    initial.weather_interval_mins = cfg.weather_interval_mins;
+    initial.weather_pool = cfg.weather_pool;
 
     let brand = sysinfo::read_cpu_brand();
     let (hw, _) = sysinfo::collect_snapshot(&brand, sysinfo::sample_cpu_times());

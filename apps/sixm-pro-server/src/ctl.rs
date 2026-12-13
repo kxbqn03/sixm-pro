@@ -61,6 +61,11 @@ impl TomlDoc {
     }
 
     pub fn get_top_str(&self, key: &str) -> Option<String> {
+        self.get_top_raw(key)
+            .map(|val| val.trim_matches(|c| matches!(c, '"' | '\'')).to_string())
+    }
+
+    pub fn get_top_raw(&self, key: &str) -> Option<String> {
         for line in &self.lines {
             let trimmed = line.trim();
             if trimmed.starts_with('[') {
@@ -72,11 +77,16 @@ impl TomlDoc {
             if let Some((k, v)) = trimmed.split_once('=') {
                 if k.trim() == key {
                     let val = v.split('#').next().unwrap_or("").trim();
-                    return Some(val.trim_matches(|c| matches!(c, '"' | '\'')).to_string());
+                    return Some(val.to_string());
                 }
             }
         }
         None
+    }
+
+    pub fn get_top_str_list(&self, key: &str) -> Option<Vec<String>> {
+        let raw = self.get_top_raw(key)?;
+        serde_json::from_str::<Vec<String>>(&raw).ok()
     }
 
     pub fn set_top_raw(&mut self, key: &str, raw_value: &str) {

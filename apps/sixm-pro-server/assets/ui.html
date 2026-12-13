@@ -88,9 +88,9 @@
   .card-title { font-size: 14.5px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
   .card-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
 
-  .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 11px; }
-  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
-  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 11px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; }
   .grid-tunnel { display: grid; grid-template-columns: minmax(0, 1.48fr) minmax(0, 1fr); gap: 12px; align-items: start; }
 
   .kpi { background: rgba(8, 10, 18, 0.54); border: 1px solid var(--border); border-radius: 13px; padding: 11px 13px; }
@@ -151,7 +151,8 @@
     gap: 10px;
   }
   .tunnel-list {
-    max-height: 170px;
+    min-height: 120px;
+    max-height: clamp(160px, 28vh, 360px);
     overflow-y: auto;
     display: flex;
     flex-direction: column;
@@ -210,6 +211,28 @@
   .table td { padding: 8px 10px; border-bottom: 1px solid rgba(255,255,255,0.04); user-select: text; }
 
   .code-box { padding: 9px 11px; border-radius: 10px; background: rgba(6, 8, 14, 0.74); border: 1px solid var(--border); font: 12px/1.5 Consolas, monospace; color: #c7d2fe; user-select: text; white-space: pre-wrap; word-break: break-all; }
+  .seg-bar { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; margin-bottom: 12px; }
+  .seg-btn {
+    padding: 10px 12px; border-radius: 12px; border: 1px solid var(--border);
+    background: rgba(8, 10, 18, 0.55); color: var(--muted); text-align: left; cursor: pointer; transition: 160ms var(--ease);
+  }
+  .seg-btn strong { display: block; font-size: 13px; color: var(--text); margin-bottom: 2px; }
+  .seg-btn span { display: block; font-size: 11px; color: var(--faint); }
+  .seg-btn.active {
+    background: linear-gradient(135deg, rgba(99, 102, 241, 0.24), rgba(14, 165, 233, 0.16));
+    border-color: rgba(129, 140, 248, 0.55); color: #fff;
+  }
+  .seg-btn.active span { color: #bae6fd; }
+  .chip-row { display: flex; flex-wrap: wrap; gap: 7px; }
+  .wchip {
+    height: 30px; padding: 0 11px; border-radius: 999px; border: 1px solid var(--border);
+    background: rgba(255,255,255,0.04); color: var(--muted); font-size: 12px; cursor: pointer; transition: 140ms ease;
+  }
+  .wchip:hover { border-color: var(--border-hi); color: var(--text); }
+  .wchip.on { background: rgba(14, 165, 233, 0.22); border-color: rgba(56, 189, 248, 0.5); color: #e0f2fe; font-weight: 600; }
+  .sub-panel {
+    padding: 12px 14px; border-radius: 12px; background: rgba(6, 8, 14, 0.5); border: 1px solid var(--border); margin-bottom: 12px;
+  }
   .log-box { height: 430px; overflow-y: auto; padding: 12px 14px; border-radius: 12px; background: rgba(6, 8, 14, 0.78); border: 1px solid var(--border); font: 12px/1.65 Consolas, monospace; color: #b7c2da; user-select: text; }
   .log-box div { white-space: pre-wrap; word-break: break-all; }
 
@@ -240,6 +263,15 @@
 
   .footer-bar { height: 34px; flex: 0 0 auto; padding: 0 18px; border-top: 1px solid var(--border); background: rgba(10, 12, 22, 0.56); display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--muted); }
   #msg { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
+
+  @media (max-width: 980px) {
+    .grid-tunnel { grid-template-columns: 1fr; }
+    .card-head, .card-head > .row, .row-nowrap { flex-wrap: wrap; }
+  }
+  @media (max-width: 820px) {
+    .sidebar { width: 164px; padding: 10px 8px; }
+    .pill { padding: 4px 8px; font-size: 11px; }
+  }
 </style>
 </head>
 <body>
@@ -424,30 +456,115 @@
 
         <!-- 页面 3: 世界与同步 -->
         <section class="page" id="page-world">
+          <div class="grid-4">
+            <div class="kpi">
+              <div class="kpi-lbl">全房游戏时间</div>
+              <div class="kpi-num" id="wTimeKpi">12:00</div>
+              <div class="kpi-sub" id="wSpeedKpi">标准流速 2000ms/分</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-lbl">天气控制与当前态</div>
+              <div class="kpi-num" id="wWeatherKpi">随机同步</div>
+              <div class="kpi-sub" id="wNextKpi">等待轮换计时</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-lbl">街景车流与路人</div>
+              <div class="kpi-num" id="wAmbientKpi">开启</div>
+              <div class="kpi-sub">由服务器统一同步密度</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-lbl">全房警察通缉</div>
+              <div class="kpi-num" id="wPoliceKpi">关闭</div>
+              <div class="kpi-sub">含新进成员自动下发</div>
+            </div>
+          </div>
+
           <div class="card">
             <div class="card-head">
               <div>
-                <div class="card-title">全房世界同步与警察开关</div>
-                <div class="card-sub">通过服务端控制平面实时广播给所有在线与后续加入的玩家，保持 2–3 人自由模式载具/人物/天气/警察完全一致。</div>
+                <div class="card-title">天气与昼夜控制中心</div>
+                <div class="card-sub">可选「本体自由随机」「服务器自由随机（12 秒平滑过渡全房同天）」或「固定天气同步」，支持离线/在线双持久化。</div>
               </div>
               <button class="btn" id="btnSaveWorld">立即保存世界快照</button>
             </div>
 
+            <div class="seg-bar" id="weatherModeBar">
+              <button type="button" class="seg-btn" data-wmode="native">
+                <strong>本体自由随机</strong>
+                <span>交由各客户端游戏本体自然演变（不强制覆盖）</span>
+              </button>
+              <button type="button" class="seg-btn active" data-wmode="random">
+                <strong>服务器自由随机 · 推荐</strong>
+                <span>服务端按间隔加权随机轮换，12 秒平滑渐变全房同屏</span>
+              </button>
+              <button type="button" class="seg-btn" data-wmode="fixed">
+                <strong>固定天气同步</strong>
+                <span>锁定单一天气预设，全部玩家保持一致</span>
+              </button>
+            </div>
+
+            <div class="sub-panel" id="randomWeatherPanel">
+              <div class="row" style="margin-bottom:10px;justify-content:space-between">
+                <div class="row" style="flex:1">
+                  <div class="field" style="max-width:120px">
+                    <label>轮换间隔 (分钟)</label>
+                    <input class="glass-input" id="inpWInterval" type="number" min="1" max="120" value="15" />
+                  </div>
+                  <div class="chip-row" style="align-self:flex-end;padding-bottom:3px">
+                    <button type="button" class="wchip" data-wmin="5">5 分</button>
+                    <button type="button" class="wchip" data-wmin="15">15 分</button>
+                    <button type="button" class="wchip" data-wmin="30">30 分</button>
+                    <button type="button" class="wchip" data-wmin="60">60 分</button>
+                  </div>
+                </div>
+                <div class="row-nowrap">
+                  <button type="button" class="btn sm" id="btnPoolAll">全选天气</button>
+                  <button type="button" class="btn sm" id="btnPoolClear">晴好为主</button>
+                  <button type="button" class="btn sm primary" id="btnRollWeather">立即随机换天气</button>
+                </div>
+              </div>
+              <div class="card-sub" style="margin-bottom:7px">参与随机的天气池（点击开关）：</div>
+              <div class="chip-row" id="weatherPoolChips"></div>
+            </div>
+
+            <div class="sub-panel" id="fixedWeatherPanel" style="display:none">
+              <div class="row">
+                <div class="field">
+                  <label>锁定全房固定天气预设</label>
+                  <select class="glass-input" id="selWeather">
+                    <option value="extrasunny">艳阳天 (extrasunny)</option>
+                    <option value="clear">晴朗 (clear)</option>
+                    <option value="clouds">多云 (clouds)</option>
+                    <option value="overcast">阴天 (overcast)</option>
+                    <option value="clearing">雨后放晴 (clearing)</option>
+                    <option value="foggy">大雾 (foggy)</option>
+                    <option value="smog">薄霾 (smog)</option>
+                    <option value="rain">阵雨 (rain)</option>
+                    <option value="thunder">雷暴 (thunder)</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
             <div class="row" style="margin-bottom:12px">
-              <div class="field" style="max-width:160px">
+              <div class="field" style="max-width:130px">
                 <label>游戏时间 (HH:MM)</label>
                 <input class="glass-input" id="inpTime" placeholder="12:00" />
               </div>
-              <div class="field">
-                <label>天气预设</label>
-                <select class="glass-input" id="selWeather">
-                  <option value="">保持各端默认 / 不强制</option>
-                  <option value="extrasunny">艳阳天 (extrasunny)</option>
-                  <option value="clear">晴朗 (clear)</option>
-                  <option value="clouds">多云 (clouds)</option>
-                  <option value="rain">下雨 (rain)</option>
-                  <option value="thunder">雷暴 (thunder)</option>
-                  <option value="foggy">大雾 (foggy)</option>
+              <div class="chip-row" style="align-self:flex-end;padding-bottom:3px">
+                <button type="button" class="wchip" data-wtime="06:30">清晨</button>
+                <button type="button" class="wchip" data-wtime="12:00">正午</button>
+                <button type="button" class="wchip" data-wtime="18:30">黄昏</button>
+                <button type="button" class="wchip" data-wtime="00:00">午夜</button>
+              </div>
+              <div class="field" style="max-width:190px">
+                <label>昼夜时间流速</label>
+                <select class="glass-input" id="selMinuteMs">
+                  <option value="2000">标准昼夜 (2000 ms/分)</option>
+                  <option value="5000">舒缓昼夜 (5000 ms/分)</option>
+                  <option value="60000">现实同步 (60000 ms/分)</option>
+                  <option value="500">极速昼夜 (500 ms/分)</option>
+                  <option value="0">暂停时间流动 (0)</option>
                 </select>
               </div>
               <div class="field" style="max-width:150px">
@@ -639,7 +756,7 @@
 
     <footer class="footer-bar">
       <div id="msg">准备就绪</div>
-      <div>SixM Pro Server · v<span id="lblFootVer">1.1.0</span></div>
+      <div>SixM Pro Server · v<span id="lblFootVer">1.2.0</span></div>
     </footer>
   </div>
 
@@ -725,6 +842,86 @@
   let lastLogLen = 0;
   let lastAutoCopy = 0;
 
+  const WEATHER_PRESETS = [
+    ['extrasunny', '艳阳天'],
+    ['clear', '晴朗'],
+    ['clouds', '多云'],
+    ['overcast', '阴天'],
+    ['clearing', '雨后放晴'],
+    ['foggy', '大雾'],
+    ['smog', '薄霾'],
+    ['rain', '阵雨'],
+    ['thunder', '雷暴'],
+  ];
+  const weatherLabel = (name) => WEATHER_PRESETS.find((x) => x[0] === name)?.[1] || name || '本体自由随机';
+  let uiWeatherMode = 'random';
+  let uiWeatherPool = WEATHER_PRESETS.map((x) => x[0]);
+  let worldEdited = false;
+
+  function renderWeatherModeUi() {
+    $$('[data-wmode]').forEach((b) => b.classList.toggle('active', b.dataset.wmode === uiWeatherMode));
+    $('#randomWeatherPanel').style.display = uiWeatherMode === 'random' ? 'block' : 'none';
+    $('#fixedWeatherPanel').style.display = uiWeatherMode === 'fixed' ? 'block' : 'none';
+    const box = $('#weatherPoolChips');
+    const poolKey = uiWeatherPool.join(',');
+    if (box && box.dataset.key !== poolKey) {
+      box.dataset.key = poolKey;
+      box.innerHTML = '';
+      WEATHER_PRESETS.forEach(([key, label]) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'wchip' + (uiWeatherPool.includes(key) ? ' on' : '');
+        btn.textContent = `${label} (${key})`;
+        btn.onclick = () => {
+          worldEdited = true;
+          if (uiWeatherPool.includes(key)) {
+            if (uiWeatherPool.length > 1) uiWeatherPool = uiWeatherPool.filter((x) => x !== key);
+          } else {
+            uiWeatherPool = [...uiWeatherPool, key];
+          }
+          renderWeatherModeUi();
+        };
+        box.appendChild(btn);
+      });
+    }
+  }
+  renderWeatherModeUi();
+
+  $$('[data-wmode]').forEach((b) => {
+    b.onclick = () => {
+      worldEdited = true;
+      uiWeatherMode = b.dataset.wmode || 'random';
+      renderWeatherModeUi();
+    };
+  });
+  $$('[data-wmin]').forEach((b) => {
+    b.onclick = () => {
+      worldEdited = true;
+      $('#inpWInterval').value = b.dataset.wmin;
+    };
+  });
+  $$('[data-wtime]').forEach((b) => {
+    b.onclick = () => {
+      worldEdited = true;
+      $('#inpTime').value = b.dataset.wtime;
+    };
+  });
+  $('#btnPoolAll').onclick = () => {
+    worldEdited = true;
+    uiWeatherPool = WEATHER_PRESETS.map((x) => x[0]);
+    renderWeatherModeUi();
+  };
+  $('#btnPoolClear').onclick = () => {
+    worldEdited = true;
+    uiWeatherPool = ['extrasunny', 'clear', 'clouds', 'clearing'];
+    renderWeatherModeUi();
+  };
+  $('#btnRollWeather').onclick = () => send('rollWeather');
+  ['#inpTime', '#inpWInterval', '#selWeather', '#selMinuteMs', '#selAmbient'].forEach((sel) => {
+    const el = $(sel);
+    if (el) el.addEventListener('change', () => { worldEdited = true; });
+  });
+
   const copyText = async (txt, label) => {
     if (!txt) return;
     try { await navigator.clipboard.writeText(txt); send('copied', label); }
@@ -793,11 +990,18 @@
     const txt = $('#inpSay').value.trim();
     if (txt) { send('say', txt); $('#inpSay').value = ''; }
   };
-  $('#btnApplyWorld').onclick = () => send('setWorld', JSON.stringify({
-    time: $('#inpTime').value,
-    weather: $('#selWeather').value,
-    ambient: $('#selAmbient').value === 'true',
-  }));
+  $('#btnApplyWorld').onclick = () => {
+    worldEdited = false;
+    send('setWorld', JSON.stringify({
+      time: $('#inpTime').value,
+      minute_ms: Number($('#selMinuteMs').value || 2000),
+      weather_mode: uiWeatherMode,
+      weather: uiWeatherMode === 'native' ? '' : uiWeatherMode === 'random' ? 'random' : $('#selWeather').value,
+      weather_interval_mins: Number($('#inpWInterval').value || 15),
+      weather_pool: uiWeatherPool,
+      ambient: $('#selAmbient').value === 'true',
+    }));
+  };
   $('#btnSaveMeta').onclick = () => send('setMeta', JSON.stringify({
     roomName: $('#inpRoomName').value,
     port: Number($('#inpPort').value || 30120),
@@ -923,6 +1127,45 @@
       setText('#btnAutoRestart', '崩服自启：' + (s.autoRestart ? '开' : '关'));
       setText('#btnBeacon', 'LAN广播：' + (s.autoBeacon ? '开' : '关'));
       setText('#btnPolice', '全房警察通缉：' + (s.policeOn ? '已开启（同步）' : '已关闭'));
+
+      setText('#wTimeKpi', s.worldTime || '12:00');
+      const mm = Number(s.worldMinuteMs ?? 2000);
+      setText('#wSpeedKpi', mm === 0 ? '已暂停时间' : `流速 ${mm} ms / 游戏分`);
+      const wm = s.weatherMode || 'native';
+      const wTitle = wm === 'native' ? '本体自由随机' : weatherLabel(s.weatherName || s.worldWeather);
+      setText('#wWeatherKpi', wTitle);
+      if (wm === 'random') {
+        const left = Number(s.weatherNextSecs || 0);
+        const minL = Math.floor(left / 60), secL = left % 60;
+        setText('#wNextKpi', left > 0 ? `服务器随机 · ${minL}分${secL}秒后切换` : `服务器随机 · 每 ${s.weatherIntervalMins || 15} 分钟轮换`);
+      } else if (wm === 'fixed') {
+        setText('#wNextKpi', '固定同步 · 全房锁定一致');
+      } else {
+        setText('#wNextKpi', '各客户端自由随机 · 不覆盖');
+      }
+      setText('#wAmbientKpi', s.ambientOn ? '开启同步' : '已清空');
+      setText('#wPoliceKpi', s.policeOn ? '全房同步开启' : '已关闭');
+      if (!worldEdited) {
+        if (s.weatherMode && s.weatherMode !== uiWeatherMode) {
+          uiWeatherMode = s.weatherMode;
+        }
+        if (Array.isArray(s.weatherPool) && s.weatherPool.length) {
+          const kA = uiWeatherPool.join(','), kB = s.weatherPool.join(',');
+          if (kA !== kB) uiWeatherPool = [...s.weatherPool];
+        }
+        renderWeatherModeUi();
+        if (s.weatherIntervalMins && document.activeElement !== $('#inpWInterval')) {
+          $('#inpWInterval').value = String(s.weatherIntervalMins);
+        }
+        if (s.weatherName && $('#selWeather').querySelector(`option[value="${s.weatherName}"]`)) {
+          $('#selWeather').value = s.weatherName;
+        }
+        if ($('#selMinuteMs').querySelector(`option[value="${mm}"]`)) {
+          $('#selMinuteMs').value = String(mm);
+        }
+        $('#selAmbient').value = s.ambientOn ? 'true' : 'false';
+      }
+      $('#btnRollWeather').disabled = !s.running;
       $('#inpDir').value = s.serverDir || '未找到 sixm-server.exe';
       setText('#lblFp', s.fingerprint || '启动一次后生成');
       setText('#boxInvite', s.inviteText || '');
