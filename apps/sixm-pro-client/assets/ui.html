@@ -410,14 +410,16 @@
             <div class="card-head">
               <div>
                 <div class="card-title">游戏内联机快捷键（修改后重开游戏生效）</div>
-                <div class="card-sub">进房间后按列表键可呼出全员人数与实时延迟面板，未进房时则打开服务器列表；控制台输入 <code>players</code> / <code>tp</code>。</div>
+                <div class="card-sub">按键已彻底分工无冲突：<code>END</code> 开关玩家雷达/延迟浮条，<code>HOME</code> 打开房间控制中心（工具/地标），<code>INSERT</code> 加房/切房。</div>
               </div>
             </div>
             <div class="row">
-              <span class="status-pill">房间面板 / 人数名单 <b id="kMenu">END</b></span>
+              <span class="status-pill">房间控制中心 <b id="kMenu">HOME</b></span>
+              <span class="status-pill">玩家雷达 / 延迟 <b>END</b></span>
+              <span class="status-pill">加房 / 切房 <b>INSERT</b></span>
               <span class="status-pill">联机控制台 <b id="kConsole">F8</b></span>
-              <button class="btn" id="keysEnd">设为推荐 END / F8</button>
-              <button class="btn" id="keysInsert">切回 INSERT / HOME</button>
+              <button class="btn" id="keysEnd">设为推荐 HOME / F8</button>
+              <button class="btn" id="keysInsert">切至 F7 / F8</button>
             </div>
           </div>
         </section>
@@ -647,7 +649,7 @@
 
       setText('#path', s.root || '未选择');
       setText('#gamePath', s.game || '未找到');
-      setText('#kMenu', s.keyMenu || 'END');
+      setText('#kMenu', s.keyMenu || 'HOME');
       setText('#kConsole', s.keyConsole || 'F8');
 
       const log = s.log || [];

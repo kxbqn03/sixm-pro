@@ -116,7 +116,7 @@ impl Default for ClientState {
             online_save_info: "未扫描".into(),
             sp_save_info: "未扫描".into(),
             scanning: false,
-            key_menu: "END".into(),
+            key_menu: "HOME".into(),
             key_console: "F8".into(),
             remote_tag: String::new(),
             remote_notes: String::new(),
@@ -924,22 +924,22 @@ fn handle_cmd(
             }
             scan_paths(st);
         }
-        "keysEnd" => match isolate::set_keys("END", "F8") {
+        "keysEnd" => match isolate::set_keys("HOME", "F8") {
             Ok(_) => {
                 if let Ok(mut s) = st.lock() {
-                    s.key_menu = "END".into();
+                    s.key_menu = "HOME".into();
                     s.key_console = "F8".into();
-                    s.msg = "游戏内键位已设为 END(列表) / F8(控制台)，重开游戏生效".into();
+                    s.msg = "游戏内键位已设为 HOME(房间中心) / F8(控制台)，重开游戏生效".into();
                 }
             }
             Err(e) => append_log(st, e),
         },
-        "keysInsert" => match isolate::set_keys("INSERT", "HOME") {
+        "keysInsert" => match isolate::set_keys("F7", "F8") {
             Ok(_) => {
                 if let Ok(mut s) = st.lock() {
-                    s.key_menu = "INSERT".into();
-                    s.key_console = "HOME".into();
-                    s.msg = "游戏内键位已设为 INSERT / HOME，重开游戏生效".into();
+                    s.key_menu = "F7".into();
+                    s.key_console = "F8".into();
+                    s.msg = "游戏内键位已设为 F7(房间中心) / F8(控制台)，重开游戏生效".into();
                 }
             }
             Err(e) => append_log(st, e),
@@ -1105,6 +1105,9 @@ fn main() {
     initial.ram_total_mb = ram_total_mb;
 
     let st = Arc::new(Mutex::new(initial));
+    if let Some(migrated) = isolate::migrate_legacy_end_key() {
+        append_log(&st, migrated);
+    }
     let restored = PathBuf::from(&cfg.root);
     if !cfg.root.is_empty() && runner::detect_host(&restored).is_some() {
         set_root(&st, &lan_cache, restored);

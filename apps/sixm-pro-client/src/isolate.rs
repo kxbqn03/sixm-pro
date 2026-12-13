@@ -139,7 +139,7 @@ pub fn ensure_freemode_for_online() -> Option<String> {
 }
 
 pub fn read_keys() -> (String, String) {
-    let mut menu = "END".to_string();
+    let mut menu = "HOME".to_string();
     let mut console = "F8".to_string();
     let text = fs::read_to_string(sixm_data_dir().join("keys.txt")).unwrap_or_default();
     for line in text.lines() {
@@ -151,12 +151,42 @@ pub fn read_keys() -> (String, String) {
             continue;
         }
         match k.trim() {
-            "menu" => menu = v,
+            "menu" => menu = if v == "END" { "HOME".to_string() } else { v },
             "console" => console = v,
             _ => {}
         }
     }
     (menu, console)
+}
+
+pub fn migrate_legacy_end_key_in(dir: &Path) -> Option<String> {
+    let p = dir.join("keys.txt");
+    let text = fs::read_to_string(&p).ok()?;
+    let mut changed = false;
+    let mut console = "F8".to_string();
+    let mut ride = "H".to_string();
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim();
+        match key {
+            "menu" if val.eq_ignore_ascii_case("END") => changed = true,
+            "console" if !val.is_empty() => console = val.to_ascii_uppercase(),
+            "ride" if !val.is_empty() => ride = val.to_ascii_uppercase(),
+            _ => {}
+        }
+    }
+    if !changed {
+        return None;
+    }
+    let _ = fs::write(&p, format!("menu=HOME\nconsole={console}\nride={ride}\n"));
+    Some("已自动将旧版 menu=END 迁移至 HOME（释放 END 键给玩家雷达与实时延迟面板）".into())
+}
+
+pub fn migrate_legacy_end_key() -> Option<String> {
+    migrate_legacy_end_key_in(&sixm_data_dir())
 }
 
 pub fn set_keys(menu: &str, console: &str) -> Result<(), String> {
@@ -235,5 +265,20 @@ mod tests {
         assert!(!on_save.exists());
         assert!(sp_saves.join("save.dat").is_file(), "单机存档必须完好无损");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn legacy_keys_end_migrates_to_home_preserving_others() {
+        let dir = std::env::temp_dir().join("sixm_pro_migrate_keys_test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("keys.txt"), "menu=END\nconsole=F8\nride=K\n").unwrap();
+
+        let note = migrate_legacy_end_key_in(&dir);
+        assert!(note.is_some());
+        let saved = fs::read_to_string(dir.join("keys.txt")).unwrap();
+        assert_eq!(saved, "menu=HOME\nconsole=F8\nride=K\n");
+        assert!(migrate_legacy_end_key_in(&dir).is_none());
+        let _ = fs::remove_dir_all(&dir);
     }
 }
