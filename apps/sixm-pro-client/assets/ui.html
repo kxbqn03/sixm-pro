@@ -265,6 +265,14 @@
       <main class="content">
         <!-- 页面 1: 联机大厅 -->
         <section class="page active" id="page-lobby">
+          <div class="banner" id="selfUpdBanner" style="display:none">
+            <div>
+              <div style="font-weight:700;font-size:13.5px" id="lblSelfUpd">发现新版本可自动更新</div>
+              <div class="card-sub" id="lblSelfUpdSub">支持国内镜像自动加速下载客户端本体与联机核心并无缝重启。</div>
+            </div>
+            <button class="btn primary" id="btnSelfUpd">立即自动更新并重启</button>
+          </div>
+
           <div class="card">
             <div class="card-head">
               <div>
@@ -393,7 +401,9 @@
                 <button class="btn" id="detect">自动探测</button>
                 <button class="btn" id="pick">选游戏层目录</button>
                 <button class="btn" id="pickGame">指定游戏本体</button>
-                <button class="btn primary" id="install">同步 / 更新组件</button>
+                <button class="btn" id="btnCheckUpd">检查更新</button>
+                <button class="btn emerald" id="install">同步 / 更新组件</button>
+                <button class="btn primary" id="btnSelfUpdSettings">一键更新客户端本体</button>
               </div>
             </div>
             <div class="row" style="margin-bottom:8px">
@@ -483,6 +493,7 @@
     ['#btnFw', 'firewall'], ['#toggleIsolate', 'toggleIsolate'], ['#scanPaths', 'scanPaths'],
     ['#syncGraphics', 'syncGraphics'], ['#resetOnlineSave', 'resetOnlineSave'],
     ['#detect', 'detect'], ['#pick', 'pick'], ['#pickGame', 'pickGame'], ['#install', 'install'],
+    ['#btnCheckUpd', 'checkUpdate'], ['#btnSelfUpd', 'selfUpdate'], ['#btnSelfUpdSettings', 'selfUpdate'],
     ['#keysEnd', 'keysEnd'], ['#keysInsert', 'keysInsert'],
     ['#openMods', 'openMods'], ['#openLog', 'openLog'],
   ].forEach(([sel, cmd]) => { const el = $(sel); if (el) el.onclick = () => send(cmd); });
@@ -580,6 +591,20 @@
       $('#install').disabled = !!s.busy;
       $('#launch').disabled = !!s.busy;
       $('#launchJoin').disabled = !!s.busy;
+      if ($('#btnCheckUpd')) $('#btnCheckUpd').disabled = !!s.busy;
+      const updBanner = $('#selfUpdBanner');
+      if (updBanner) {
+        const hasUpd = !!s.selfUpdateAvailable;
+        updBanner.style.display = hasUpd ? 'flex' : 'none';
+        if (hasUpd) {
+          setText('#lblSelfUpd', `发现新版本 ${s.remoteTag}（当前 v${s.version}）可一键自动更新`);
+        }
+      }
+      if ($('#btnSelfUpd')) $('#btnSelfUpd').disabled = !!s.busy;
+      if ($('#btnSelfUpdSettings')) {
+        $('#btnSelfUpdSettings').disabled = !!s.busy || !s.selfUpdateAvailable;
+        setText('#btnSelfUpdSettings', s.selfUpdateAvailable ? `更新至 ${s.remoteTag}` : '本体已是最新');
+      }
 
       const roomEl = $('#room');
       if (roomEl && document.activeElement !== roomEl && roomEl.value !== (s.room || '')) {

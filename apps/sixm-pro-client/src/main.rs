@@ -81,6 +81,7 @@ struct ClientState {
     remote_tag: String,
     remote_notes: String,
     remote_client_url: String,
+    remote_self_url: String,
     cpu_brand: String,
     ram_total_mb: u64,
 }
@@ -121,6 +122,7 @@ impl Default for ClientState {
             remote_tag: String::new(),
             remote_notes: String::new(),
             remote_client_url: String::new(),
+            remote_self_url: String::new(),
             cpu_brand: String::new(),
             ram_total_mb: 0,
         }
@@ -129,6 +131,8 @@ impl Default for ClientState {
 
 impl ClientState {
     fn to_json(&self) -> Value {
+        let self_upd = !self.remote_self_url.is_empty()
+            && updater::is_newer_tag(&self.remote_tag, APP_VERSION);
         json!({
             "version": APP_VERSION,
             "root": self.root,
@@ -164,6 +168,7 @@ impl ClientState {
             "remoteTag": self.remote_tag,
             "remoteNotes": self.remote_notes,
             "hasRemoteUpdate": !self.remote_client_url.is_empty(),
+            "selfUpdateAvailable": self_upd,
             "cpuBrand": self.cpu_brand,
             "ramTotalMb": self.ram_total_mb,
         })
@@ -505,6 +510,14 @@ fn check_updates(st: &Arc<Mutex<ClientState>>, lan_cache: &Arc<Mutex<Vec<Discove
                         low.contains("sixm-cn-client") && low.ends_with(".zip")
                     })
                     .cloned();
+                let self_asset = rel
+                    .assets
+                    .iter()
+                    .find(|a| {
+                        let low = a.name.to_ascii_lowercase();
+                        low.contains("sixm-pro-client") && low.ends_with(".exe")
+                    })
+                    .cloned();
                 let mut msg = format!("远端最新版本：{}", rel.tag);
                 if apply_client_dll {
                     if let Some(asset) = &client_asset {
@@ -532,6 +545,7 @@ fn check_updates(st: &Arc<Mutex<ClientState>>, lan_cache: &Arc<Mutex<Vec<Discove
                     s.remote_tag = rel.tag;
                     s.remote_notes = rel.notes;
                     s.remote_client_url = client_asset.map(|a| a.url).unwrap_or_default();
+                    s.remote_self_url = self_asset.map(|a| a.url).unwrap_or_default();
                     s.msg = msg;
                     s.busy = false;
                 }
@@ -551,6 +565,105 @@ fn check_updates(st: &Arc<Mutex<ClientState>>, lan_cache: &Arc<Mutex<Vec<Discove
             }
         }
         refresh(&st2, &lan2);
+    });
+}
+
+fn start_self_update(st: &Arc<Mutex<ClientState>>, lan_cache: &Arc<Mutex<Vec<DiscoveredLanRoom>>>) {
+    let (root_s, busy, running) = {
+        let s = st.lock().unwrap();
+        (s.root.clone(), s.busy, runner::any_host_running())
+    };
+    if busy {
+        return;
+    }
+    if let Some(h) = running {
+        st.lock().unwrap().msg = format!("{} 正在运行，请先退出游戏再自动更新客户端", h.process());
+        return;
+    }
+    let Ok(exe_path) = std::env::current_exe() else {
+        st.lock().unwrap().msg = "无法定位当前客户端 EXE 路径".into();
+        return;
+    };
+    {
+        let mut s = st.lock().unwrap();
+        s.busy = true;
+        s.msg = "正在拉取最新版本并校验客户端安装包…".into();
+    }
+    let st2 = Arc::clone(st);
+    let lan2 = Arc::clone(lan_cache);
+    std::thread::spawn(move || {
+        let rel = match updater::fetch_latest_release() {
+            Ok(r) => r,
+            Err(e) => {
+                let msg = format!("自动更新检查失败：{e}");
+                append_log(&st2, msg.clone());
+                if let Ok(mut s) = st2.lock() {
+                    s.msg = msg;
+                    s.busy = false;
+                }
+                return;
+            }
+        };
+        if !updater::is_newer_tag(&rel.tag, APP_VERSION) {
+            let msg = format!("当前已是最新版本 v{APP_VERSION}");
+            if let Ok(mut s) = st2.lock() {
+                s.remote_tag = rel.tag;
+                s.msg = msg;
+                s.busy = false;
+            }
+            return;
+        }
+        let self_asset = rel.assets.iter().find(|a| {
+            let low = a.name.to_ascii_lowercase();
+            low.contains("sixm-pro-client") && low.ends_with(".exe")
+        });
+        let Some(exe_asset) = self_asset else {
+            let msg = format!("远端 {} 未找到客户端 EXE 安装包", rel.tag);
+            if let Ok(mut s) = st2.lock() {
+                s.msg = msg;
+                s.busy = false;
+            }
+            return;
+        };
+
+        if !root_s.is_empty() && runner::detect_host(Path::new(&root_s)).is_some() {
+            if let Some(dll_asset) = rel.assets.iter().find(|a| {
+                let low = a.name.to_ascii_lowercase();
+                low.contains("sixm-cn-client") && low.ends_with(".zip")
+            }) {
+                match updater::download_bytes_with_mirror(&dll_asset.url)
+                    .and_then(|z| updater::extract_file_from_zip(&z, "sixm.dll"))
+                    .and_then(|dll| write_client_files(Path::new(&root_s), &dll, &rel.tag))
+                {
+                    Ok(()) => append_log(&st2, format!("自更新同步组件 {} 完成", rel.tag)),
+                    Err(e) => append_log(&st2, format!("自更新同步组件跳过：{e}")),
+                }
+            }
+        }
+
+        append_log(&st2, format!("开始下载 {}…", exe_asset.name));
+        match updater::stage_self_update(&exe_asset.url, &exe_path)
+            .and_then(|staged| updater::spawn_replace_and_restart(&exe_path, &staged))
+        {
+            Ok(()) => {
+                let msg = format!("已下载 {}，正在重启切换到最新版…", rel.tag);
+                append_log(&st2, msg.clone());
+                if let Ok(mut s) = st2.lock() {
+                    s.msg = msg;
+                }
+                refresh(&st2, &lan2);
+                std::thread::sleep(std::time::Duration::from_millis(350));
+                std::process::exit(0);
+            }
+            Err(e) => {
+                let msg = format!("自动更新失败：{e}");
+                append_log(&st2, msg.clone());
+                if let Ok(mut s) = st2.lock() {
+                    s.msg = msg;
+                    s.busy = false;
+                }
+            }
+        }
     });
 }
 
@@ -837,6 +950,7 @@ fn handle_cmd(
         },
         "install" => check_updates(st, lan_cache, true),
         "checkUpdate" => check_updates(st, lan_cache, false),
+        "selfUpdate" => start_self_update(st, lan_cache),
         "launch" => launch_game(st, lan_cache),
         "join" => {
             do_join(st);
@@ -1089,6 +1203,7 @@ fn handle_cmd(
 }
 
 fn main() {
+    updater::cleanup_old_self_update();
     let lan_cache: Arc<Mutex<Vec<DiscoveredLanRoom>>> = Arc::new(Mutex::new(Vec::new()));
     lan_beacon::spawn_client_listener(Arc::clone(&lan_cache));
 

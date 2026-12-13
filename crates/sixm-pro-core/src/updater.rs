@@ -4,7 +4,8 @@ use serde::Serialize;
 use serde_json::Value;
 use std::fs;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -26,7 +27,7 @@ pub struct ReleaseInfo {
     pub assets: Vec<ReleaseAsset>,
 }
 
-/// 统一使用 `NativeTls + RootCerts::WebPki`，避免 Rustls 未启用 feature 时运行期 panic。
+/// API 元数据请求客户端（18s 超时）。
 pub fn http_agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
@@ -38,6 +39,23 @@ pub fn http_agent() -> &'static ureq::Agent {
             .tls_config(tls)
             .user_agent("SixM-Pro/1.0")
             .timeout_global(Some(Duration::from_secs(18)))
+            .build()
+            .into()
+    })
+}
+
+/// 大文件/安装包下载客户端（120s 超时，确保国内镜像下载 ~15 MiB EXE 不会超时）。
+pub fn download_agent() -> &'static ureq::Agent {
+    static DL_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    DL_AGENT.get_or_init(|| {
+        let tls = ureq::tls::TlsConfig::builder()
+            .provider(ureq::tls::TlsProvider::NativeTls)
+            .root_certs(ureq::tls::RootCerts::WebPki)
+            .build();
+        ureq::Agent::config_builder()
+            .tls_config(tls)
+            .user_agent("SixM-Pro/1.0")
+            .timeout_global(Some(Duration::from_secs(120)))
             .build()
             .into()
     })
@@ -90,7 +108,7 @@ pub fn download_bytes_with_mirror(url: &str) -> Result<Vec<u8>, String> {
             .map(|m| format!("{m}{url}")),
     );
     for candidate in candidates {
-        match http_agent().get(&candidate).call() {
+        match download_agent().get(&candidate).call() {
             Ok(resp) => {
                 let mut buf = Vec::new();
                 if let Err(e) = resp.into_body().into_reader().read_to_end(&mut buf) {
@@ -107,7 +125,61 @@ pub fn download_bytes_with_mirror(url: &str) -> Result<Vec<u8>, String> {
     Err(format!("下载失败：{last_err}"))
 }
 
-pub fn fetch_latest_release() -> Result<ReleaseInfo, String> {
+/// 从 GitHub Release HTML 页面中提取 `/releases/tag/vX.Y.Z` 最高语义化版本号。
+pub fn extract_tag_from_html(html: &str) -> Option<String> {
+    let marker = "/releases/tag/";
+    let mut best: Option<(String, (u64, u64, u64))> = None;
+    let mut rest = html;
+    while let Some(idx) = rest.find(marker) {
+        let after = &rest[idx + marker.len()..];
+        let tag: String = after
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+            .collect();
+        if tag.starts_with(['v', 'V']) && tag.contains('.') {
+            let ver = parse_semver(&tag);
+            if ver != (0, 0, 0) {
+                let take = match &best {
+                    None => true,
+                    Some((_, cur)) => ver > *cur,
+                };
+                if take {
+                    best = Some((tag, ver));
+                }
+            }
+        }
+        rest = after;
+    }
+    best.map(|(t, _)| t)
+}
+
+pub fn build_fallback_release(tag: &str) -> ReleaseInfo {
+    let clean = tag.trim();
+    let base = format!("https://github.com/{RELEASE_REPO}/releases/download/{clean}");
+    let names = [
+        format!("SixM-Pro-Client-{clean}.exe"),
+        format!("SixM-Pro-Server-{clean}.exe"),
+        format!("sixm-cn-client-{clean}.zip"),
+        format!("sixm-cn-server-{clean}.zip"),
+        format!("SixM-Pro-Laptop-Server-Pack-{clean}.zip"),
+    ];
+    let assets = names
+        .into_iter()
+        .map(|name| ReleaseAsset {
+            url: format!("{base}/{name}"),
+            name,
+            size: 0,
+        })
+        .collect();
+    ReleaseInfo {
+        tag: clean.to_string(),
+        html_url: format!("https://github.com/{RELEASE_REPO}/releases/tag/{clean}"),
+        notes: format!("已通过 GitHub Release 镜像识别最新版本 {clean}"),
+        assets,
+    }
+}
+
+fn fetch_latest_release_via_api() -> Result<ReleaseInfo, String> {
     let api_url = format!("https://api.github.com/repos/{RELEASE_REPO}/releases/latest");
     let raw = get_text_with_mirror(&api_url)?;
     let root: Value = serde_json::from_str(&raw).map_err(|e| format!("解析 Release JSON 失败：{e}"))?;
@@ -153,6 +225,21 @@ pub fn fetch_latest_release() -> Result<ReleaseInfo, String> {
         notes,
         assets,
     })
+}
+
+fn fetch_latest_release_via_web() -> Result<ReleaseInfo, String> {
+    let page_url = format!("https://github.com/{RELEASE_REPO}/releases/latest");
+    let html = get_text_with_mirror(&page_url)?;
+    let tag = extract_tag_from_html(&html)
+        .ok_or_else(|| "镜像网页中未识别到有效 Release 版本标签".to_string())?;
+    Ok(build_fallback_release(&tag))
+}
+
+pub fn fetch_latest_release() -> Result<ReleaseInfo, String> {
+    match fetch_latest_release_via_api() {
+        Ok(rel) => Ok(rel),
+        Err(api_err) => fetch_latest_release_via_web().map_err(|web_err| format!("{api_err}; 镜像回退：{web_err}")),
+    }
 }
 
 /// 从 zip 字节流提取匹配的特定文件名。
@@ -213,6 +300,60 @@ pub fn extract_zip_preserving(
     Ok(written)
 }
 
+pub fn validate_windows_exe(bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() < 200_000 || !bytes.starts_with(b"MZ") {
+        return Err(format!(
+            "下载产物不是有效的 Windows 可执行文件（{} 字节）",
+            bytes.len()
+        ));
+    }
+    Ok(())
+}
+
+/// 下载新版 EXE 至 `<current_exe>.new` 并校验 MZ PE 头。
+pub fn stage_self_update(url: &str, current_exe: &Path) -> Result<PathBuf, String> {
+    let bytes = download_bytes_with_mirror(url)?;
+    validate_windows_exe(&bytes)?;
+    let staged = PathBuf::from(format!("{}.new", current_exe.display()));
+    fs::write(&staged, &bytes).map_err(|e| format!("写入临时更新包失败：{e}"))?;
+    Ok(staged)
+}
+
+/// 清理上次自动更新遗留的 `.old` / `.new` 文件。
+pub fn cleanup_old_self_update() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let _ = fs::remove_file(format!("{}.old", exe.display()));
+    let _ = fs::remove_file(format!("{}.new", exe.display()));
+}
+
+/// 生成隐藏 CMD 批处理，等待当前进程退出后原子替换 EXE 并自动拉起新版。
+pub fn spawn_replace_and_restart(current_exe: &Path, staged_new: &Path) -> Result<(), String> {
+    let pid = std::process::id();
+    let old_path = format!("{}.old", current_exe.display());
+    let work_dir = current_exe
+        .parent()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| ".".to_string());
+    let script_path = std::env::temp_dir().join(format!("sixm_pro_upd_{pid}.cmd"));
+    let exe_str = current_exe.display();
+    let new_str = staged_new.display();
+    let script = format!(
+        "@echo off\r\nchcp 65001 >nul\r\nsetlocal\r\nfor /l %%i in (1,1,15) do (\r\n  tasklist /FI \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul\r\n  if errorlevel 1 goto :swap\r\n  ping -n 2 127.0.0.1 >nul\r\n)\r\n:swap\r\nmove /Y \"{exe_str}\" \"{old_path}\" >nul 2>nul\r\nmove /Y \"{new_str}\" \"{exe_str}\" >nul 2>nul\r\nif exist \"{exe_str}\" (\r\n  start \"\" /D \"{work_dir}\" \"{exe_str}\"\r\n)\r\ndel \"%~f0\" >nul 2>nul\r\n"
+    );
+    fs::write(&script_path, script.as_bytes()).map_err(|e| format!("写替换脚本失败：{e}"))?;
+    let mut cmd = Command::new("cmd.exe");
+    cmd.args(["/C", &script_path.to_string_lossy()]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd.spawn().map_err(|e| format!("拉起自更新守护失败：{e}"))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,5 +364,28 @@ mod tests {
         assert!(is_newer_tag("v1.1.0", "1.0.9"));
         assert!(!is_newer_tag("v1.0.0", "v1.0.0"));
         assert!(!is_newer_tag("v0.9.9", "v1.0.0"));
+    }
+
+    #[test]
+    fn pe_validation_rejects_html_and_accepts_mz_binary() {
+        assert!(validate_windows_exe(b"<html>404</html>").is_err());
+        let mut fake_pe = vec![0u8; 200_100];
+        fake_pe[0] = b'M';
+        fake_pe[1] = b'Z';
+        assert!(validate_windows_exe(&fake_pe).is_ok());
+        fake_pe[0] = b'X';
+        assert!(validate_windows_exe(&fake_pe).is_err());
+    }
+
+    #[test]
+    fn extracts_tag_from_release_html_and_builds_assets() {
+        let html = r#"<a href="/kxbqn03/sixm-pro/releases/tag/v1.3.2">old</a>
+                      <a href="/kxbqn03/sixm-pro/releases/tag/v1.3.3">new</a>"#;
+        let tag = extract_tag_from_html(html).unwrap();
+        assert_eq!(tag, "v1.3.3");
+        let rel = build_fallback_release(&tag);
+        assert_eq!(rel.tag, "v1.3.3");
+        assert!(rel.assets.iter().any(|a| a.name == "SixM-Pro-Client-v1.3.3.exe"));
+        assert!(rel.assets.iter().any(|a| a.name == "SixM-Pro-Server-v1.3.3.exe"));
     }
 }

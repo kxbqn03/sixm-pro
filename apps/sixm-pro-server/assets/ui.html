@@ -388,6 +388,16 @@
       <main class="content">
         <!-- 页面 1: 性能总览 -->
         <section class="page active" id="page-overview">
+          <div class="card" id="selfUpdBanner" style="display:none;border-color:rgba(99,102,241,0.45);background:linear-gradient(135deg,rgba(79,70,229,0.22),rgba(14,165,233,0.16))">
+            <div class="card-head" style="margin-bottom:0;align-items:center">
+              <div>
+                <div class="card-title" id="lblSelfUpd">发现新版本可自动更新</div>
+                <div class="card-sub">停止专服后点右侧即可自动更新 <code>SixM-Pro-Server.exe</code> + <code>sixm-server.exe</code> 并重启（保留全部配置/密钥）。</div>
+              </div>
+              <button class="btn primary" id="btnSelfUpd">一键更新并重启</button>
+            </div>
+          </div>
+
           <div class="grid-4">
             <div class="kpi">
               <div class="kpi-lbl">CPU 实时占用</div>
@@ -816,6 +826,7 @@
                 <button class="btn sm primary" id="btnExport">导出绿色开服包 (.zip)</button>
                 <button class="btn sm" id="btnCheckUpd">检查更新</button>
                 <button class="btn sm emerald" id="btnUpdSrv">同步服务端核心</button>
+                <button class="btn sm primary" id="btnSelfUpd2">一键更新控制台+核心</button>
               </div>
             </div>
           </div>
@@ -850,7 +861,7 @@
 
     <footer class="footer-bar">
       <div id="msg">准备就绪</div>
-      <div>SixM Pro Server · v<span id="lblFootVer">1.3.2</span></div>
+      <div>SixM Pro Server · v<span id="lblFootVer">1.3.3</span></div>
     </footer>
   </div>
 
@@ -1039,6 +1050,8 @@
   $('#btnExport').onclick = () => send('exportBundle');
   $('#btnCheckUpd').onclick = () => send('checkUpdate');
   $('#btnUpdSrv').onclick = () => send('updateServer');
+  $('#btnSelfUpd').onclick = () => send('selfUpdate');
+  $('#btnSelfUpd2').onclick = () => send('selfUpdate');
 
   $('#btnReadLogin').onclick = () => send('chmlReadLogin');
   $('#btnOpenLogin').onclick = () => send('chmlOpenLogin');
@@ -1278,7 +1291,22 @@
     if (!s) return;
     lastState = s;
     try {
-      setText('#lblFootVer', s.version || '1.1.0');
+      setText('#lblFootVer', s.version || '1.3.3');
+      const updBanner = $('#selfUpdBanner');
+      if (updBanner) {
+        const hasUpd = !!s.selfUpdateAvailable;
+        updBanner.style.display = hasUpd ? 'block' : 'none';
+        if (hasUpd) {
+          setText('#lblSelfUpd', `发现新版本 ${s.remoteTag}（当前 v${s.version}）可一键自动更新`);
+        }
+      }
+      if ($('#btnSelfUpd')) $('#btnSelfUpd').disabled = !!s.busy;
+      if ($('#btnCheckUpd')) $('#btnCheckUpd').disabled = !!s.busy;
+      if ($('#btnUpdSrv')) $('#btnUpdSrv').disabled = !!s.busy;
+      if ($('#btnSelfUpd2')) {
+        $('#btnSelfUpd2').disabled = !!s.busy || !s.selfUpdateAvailable;
+        setText('#btnSelfUpd2', s.selfUpdateAvailable ? `一键更新至 ${s.remoteTag}` : '控制台已是最新');
+      }
       setDot('#dSrv', s.running ? 'ok' : 'bad');
       setText('#tSrv', s.running ? '在线运行中' : '已离线');
       setText('#tOnline', `${s.playersCount || 0} / ${s.maxPlayers || 32}`);

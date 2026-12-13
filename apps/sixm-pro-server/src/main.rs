@@ -148,6 +148,7 @@ struct ServerState {
     chml: chml::ChmlState,
     remote_tag: String,
     remote_notes: String,
+    remote_self_url: String,
     busy: bool,
     msg: String,
     log: Vec<String>,
@@ -203,6 +204,7 @@ impl Default for ServerState {
             chml: chml::ChmlState::default(),
             remote_tag: String::new(),
             remote_notes: String::new(),
+            remote_self_url: String::new(),
             busy: false,
             msg: "准备就绪".into(),
             log: Vec::new(),
@@ -212,6 +214,8 @@ impl Default for ServerState {
 
 impl ServerState {
     fn to_json(&self) -> Value {
+        let self_upd = !self.remote_self_url.is_empty()
+            && updater::is_newer_tag(&self.remote_tag, APP_VERSION);
         json!({
             "version": APP_VERSION,
             "serverDir": self.server_dir,
@@ -260,6 +264,7 @@ impl ServerState {
             "chml": self.chml,
             "remoteTag": self.remote_tag,
             "remoteNotes": self.remote_notes,
+            "selfUpdateAvailable": self_upd,
             "busy": self.busy,
             "msg": self.msg,
             "log": self.log,
@@ -1292,6 +1297,15 @@ fn check_updates(st: &Arc<Mutex<ServerState>>, apply_server_zip: bool) {
     std::thread::spawn(move || {
         match updater::fetch_latest_release() {
             Ok(rel) => {
+                let self_url = rel
+                    .assets
+                    .iter()
+                    .find(|a| {
+                        let low = a.name.to_ascii_lowercase();
+                        low.contains("sixm-pro-server") && low.ends_with(".exe")
+                    })
+                    .map(|a| a.url.clone())
+                    .unwrap_or_default();
                 let mut msg = format!("远端最新版本：{}", rel.tag);
                 if apply_server_zip {
                     if let Some(asset) = rel.assets.iter().find(|a| {
@@ -1303,7 +1317,7 @@ fn check_updates(st: &Arc<Mutex<ServerState>>, apply_server_zip: bool) {
                             updater::extract_zip_preserving(
                                 &bytes,
                                 &dir,
-                                &["server.toml", "sixm-server.key", "sixm-server.cert", "admins.txt", "bans.json"],
+                                &["server.toml", "sixm-server.key", "sixm-server.cert", "admins.txt", "bans.json", "auth.json", "frpc.ini"],
                             )
                         }) {
                             Ok(n) => {
@@ -1322,6 +1336,7 @@ fn check_updates(st: &Arc<Mutex<ServerState>>, apply_server_zip: bool) {
                 if let Ok(mut s) = st2.lock() {
                     s.remote_tag = rel.tag;
                     s.remote_notes = rel.notes;
+                    s.remote_self_url = self_url;
                     s.msg = msg;
                     s.busy = false;
                 }
@@ -1329,6 +1344,120 @@ fn check_updates(st: &Arc<Mutex<ServerState>>, apply_server_zip: bool) {
             Err(e) => {
                 if let Ok(mut s) = st2.lock() {
                     s.msg = format!("检查更新失败：{e}");
+                    s.busy = false;
+                }
+            }
+        }
+    });
+}
+
+fn start_self_update(st: &Arc<Mutex<ServerState>>, handles: &Arc<Mutex<RuntimeHandles>>) {
+    let (busy, running, dir_s) = {
+        let s = st.lock().unwrap();
+        (s.busy, s.running, s.server_dir.clone())
+    };
+    if busy {
+        return;
+    }
+    if running {
+        st.lock().unwrap().msg = "请先停止专服后再自动更新控制台与核心".into();
+        return;
+    }
+    let Ok(exe_path) = std::env::current_exe() else {
+        st.lock().unwrap().msg = "无法定位当前控制台 EXE 路径".into();
+        return;
+    };
+    {
+        let mut s = st.lock().unwrap();
+        s.busy = true;
+        s.msg = "正在拉取最新版本并升级专服核心与控制台…".into();
+    }
+    let st2 = Arc::clone(st);
+    let h2 = Arc::clone(handles);
+    std::thread::spawn(move || {
+        let rel = match updater::fetch_latest_release() {
+            Ok(r) => r,
+            Err(e) => {
+                let msg = format!("自动更新检查失败：{e}");
+                append_log(&st2, msg.clone());
+                if let Ok(mut s) = st2.lock() {
+                    s.msg = msg;
+                    s.busy = false;
+                }
+                return;
+            }
+        };
+        if !updater::is_newer_tag(&rel.tag, APP_VERSION) {
+            let msg = format!("当前已是最新版本 v{APP_VERSION}");
+            if let Ok(mut s) = st2.lock() {
+                s.remote_tag = rel.tag;
+                s.msg = msg;
+                s.busy = false;
+            }
+            return;
+        }
+        let srv_core = rel.assets.iter().find(|a| {
+            let low = a.name.to_ascii_lowercase();
+            low.contains("sixm-cn-server") && low.ends_with(".zip")
+        });
+        if let Some(asset) = srv_core {
+            let dir = PathBuf::from(&dir_s);
+            if dir.is_dir() {
+                match updater::download_bytes_with_mirror(&asset.url).and_then(|bytes| {
+                    updater::extract_zip_preserving(
+                        &bytes,
+                        &dir,
+                        &["server.toml", "sixm-server.key", "sixm-server.cert", "admins.txt", "bans.json", "auth.json", "frpc.ini"],
+                    )
+                }) {
+                    Ok(n) => append_log(&st2, format!("自更新专服核心：更新 {n} 个文件（配置/密钥保留）")),
+                    Err(e) => append_log(&st2, format!("自更新专服核心跳过：{e}")),
+                }
+            }
+        }
+        let self_asset = rel.assets.iter().find(|a| {
+            let low = a.name.to_ascii_lowercase();
+            low.contains("sixm-pro-server") && low.ends_with(".exe")
+        });
+        let Some(exe_asset) = self_asset else {
+            let msg = format!("远端 {} 未找到控制台 EXE 安装包", rel.tag);
+            if let Ok(mut s) = st2.lock() {
+                s.msg = msg;
+                s.busy = false;
+            }
+            return;
+        };
+        append_log(&st2, format!("开始下载 {}…", exe_asset.name));
+        match updater::stage_self_update(&exe_asset.url, &exe_path) {
+            Ok(staged) => {
+                if let Ok(mut h) = h2.lock() {
+                    stop_child(&mut h.frpc_child, false);
+                }
+                match updater::spawn_replace_and_restart(&exe_path, &staged) {
+                    Ok(()) => {
+                        let msg = format!("已升级至 {}，正在重启控制台…", rel.tag);
+                        append_log(&st2, msg.clone());
+                        if let Ok(mut s) = st2.lock() {
+                            s.msg = msg;
+                        }
+                        std::thread::sleep(Duration::from_millis(350));
+                        std::process::exit(0);
+                    }
+                    Err(e) => {
+                        let msg = format!("拉起重启替换失败：{e}");
+                        append_log(&st2, msg.clone());
+                        if let Ok(mut s) = st2.lock() {
+                            s.msg = msg;
+                            s.busy = false;
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                let msg = format!("控制台自动更新失败：{e}");
+                append_log(&st2, msg.clone());
+                if let Ok(mut s) = st2.lock() {
+                    s.msg = msg;
                     s.busy = false;
                 }
             }
@@ -2070,6 +2199,7 @@ fn handle_cmd(
         }
         "updateServer" => check_updates(st, true),
         "checkUpdate" => check_updates(st, false),
+        "selfUpdate" => start_self_update(st, handles),
         "openDir" => {
             let dir_s = st.lock().unwrap().server_dir.clone();
             let p = PathBuf::from(dir_s);
@@ -2089,6 +2219,7 @@ fn handle_cmd(
 }
 
 fn main() {
+    updater::cleanup_old_self_update();
     let cfg = load_ui_cfg();
     let dir = {
         let p = PathBuf::from(&cfg.server_dir);
