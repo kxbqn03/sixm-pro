@@ -25,6 +25,13 @@ fn main() {
         ("EMBEDDED_STARTER_SAVE", &starter_save),
     ] {
         if path.is_file() {
+            if const_name == "EMBEDDED_CORE" {
+                let sz = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+                assert!(
+                    sz >= 13_000_000,
+                    "sixm.dll ({sz} B) missing SixM NUI helper; build with --features sixm/nui-release and SIXM_NUI_HOST_EXE + SIXM_COMPOSITION_DLL"
+                );
+            }
             let p = path.display().to_string().replace('\\', "\\\\");
             code.push_str(&format!(
                 "pub const {const_name}: Option<&'static [u8]> = Some(include_bytes!(\"{p}\"));\n"

@@ -335,6 +335,7 @@ pub fn cache_dir_of(root: &Path, cfg: &UiCfg) -> PathBuf {
     }
 }
 
+#[cfg(test)]
 pub fn build_launch_env(
     root: &Path,
     cfg: &UiCfg,
