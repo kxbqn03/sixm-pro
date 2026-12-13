@@ -1,0 +1,628 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>SixM Pro · 独立服务器控制台</title>
+<style>
+  :root {
+    --bg: #07080f;
+    --glass: rgba(20, 25, 42, 0.56);
+    --border: rgba(255, 255, 255, 0.09);
+    --border-hi: rgba(255, 255, 255, 0.17);
+    --shine: rgba(255, 255, 255, 0.13);
+    --text: #eef1fa;
+    --muted: #98a2bd;
+    --faint: #66708a;
+    --accent: #6366f1;
+    --accent-2: #8b5cf6;
+    --accent-glow: rgba(99, 102, 241, 0.28);
+    --ok: #34d399;
+    --warn: #fbbf24;
+    --bad: #fb7185;
+    --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  * { box-sizing: border-box; user-select: none; }
+  html, body { height: 100%; margin: 0; overflow: hidden; background: var(--bg); color: var(--text); font: 13.5px/1.5 "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif; }
+
+  .aurora { position: fixed; inset: 0; pointer-events: none; overflow: hidden; z-index: 0; }
+  .blob { position: absolute; border-radius: 999px; filter: blur(90px); opacity: 0.36; will-change: transform; animation: drift 18s ease-in-out infinite alternate; }
+  .blob.a { width: 520px; height: 420px; left: -120px; top: -110px; background: radial-gradient(circle, #4f46e5, transparent 70%); }
+  .blob.b { width: 480px; height: 420px; right: -100px; top: 80px; background: radial-gradient(circle, #0ea5e9, transparent 70%); animation-delay: -5s; }
+  .blob.c { width: 540px; height: 340px; left: 30%; bottom: -140px; background: radial-gradient(circle, #7c3aed, transparent 72%); opacity: 0.24; animation-delay: -10s; }
+  @keyframes drift { 0% { transform: translate(0, 0) scale(1); } 100% { transform: translate(26px, -16px) scale(1.06); } }
+  @media (prefers-reduced-motion: reduce) { .blob { animation: none; } }
+
+  .rz { position: fixed; z-index: 999; }
+  .rz.n { top: 0; left: 8px; right: 8px; height: 5px; cursor: ns-resize; }
+  .rz.s { bottom: 0; left: 8px; right: 8px; height: 5px; cursor: ns-resize; }
+  .rz.w { left: 0; top: 8px; bottom: 8px; width: 5px; cursor: ew-resize; }
+  .rz.e { right: 0; top: 8px; bottom: 8px; width: 5px; cursor: ew-resize; }
+  .rz.nw { top: 0; left: 0; width: 10px; height: 10px; cursor: nwse-resize; }
+  .rz.ne { top: 0; right: 0; width: 10px; height: 10px; cursor: nesw-resize; }
+  .rz.sw { bottom: 0; left: 0; width: 10px; height: 10px; cursor: nesw-resize; }
+  .rz.se { bottom: 0; right: 0; width: 10px; height: 10px; cursor: nwse-resize; }
+
+  .shell { position: relative; z-index: 1; height: 100%; display: flex; flex-direction: column; border: 1px solid var(--border); background: rgba(7, 8, 15, 0.44); backdrop-filter: blur(26px) saturate(150%); }
+
+  .titlebar { height: 54px; flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; padding: 0 14px 0 18px; border-bottom: 1px solid var(--border); background: rgba(12, 15, 26, 0.56); }
+  .brand { display: flex; align-items: center; gap: 11px; }
+  .logo { width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center; background: linear-gradient(135deg, #0ea5e9, #6366f1); box-shadow: 0 6px 18px var(--accent-glow), inset 0 1px 0 rgba(255,255,255,0.35); }
+  .brand-txt h1 { margin: 0; font-size: 14.5px; font-weight: 700; }
+  .brand-txt span { display: block; font-size: 11px; color: var(--muted); }
+
+  .top-right { display: flex; align-items: center; gap: 8px; }
+  .pill { display: inline-flex; align-items: center; gap: 7px; padding: 5px 12px; border-radius: 999px; background: rgba(255,255,255,0.05); border: 1px solid var(--border); font-size: 12px; color: var(--muted); }
+  .pill b { color: var(--text); font-weight: 600; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 8px rgba(52, 211, 153, 0.55); }
+  .dot.bad { background: var(--bad); }
+
+  .win-btns { display: flex; gap: 6px; margin-left: 6px; }
+  .win-btn { width: 30px; height: 28px; border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--muted); display: grid; place-items: center; cursor: pointer; transition: 150ms var(--ease); }
+  .win-btn:hover { background: rgba(255,255,255,0.08); color: var(--text); border-color: var(--border); }
+  .win-btn.close:hover { background: rgba(244, 63, 94, 0.25); color: #fff; border-color: rgba(244, 63, 94, 0.4); }
+
+  .main { flex: 1; min-height: 0; display: flex; }
+  .sidebar { width: 214px; flex: 0 0 auto; padding: 14px 12px; border-right: 1px solid var(--border); background: rgba(10, 12, 22, 0.44); display: flex; flex-direction: column; justify-content: space-between; }
+  .nav-list { display: flex; flex-direction: column; gap: 6px; }
+  .nav-btn { width: 100%; display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px; border: 1px solid transparent; background: transparent; color: var(--muted); font: 13px/1 inherit; font-weight: 500; text-align: left; cursor: pointer; transition: 180ms var(--ease); }
+  .nav-btn:hover { background: rgba(255,255,255,0.05); color: var(--text); }
+  .nav-btn.active { background: linear-gradient(135deg, rgba(14,165,233,0.2), rgba(99,102,241,0.18)); border-color: rgba(99, 102, 241, 0.36); color: #fff; box-shadow: inset 0 1px 0 rgba(255,255,255,0.14); }
+  .nav-btn svg { width: 16px; height: 16px; flex: 0 0 auto; }
+
+  .mini-card { padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,0.035); border: 1px solid var(--border); font-size: 11.5px; color: var(--muted); }
+  .mini-card b { display: block; color: var(--text); font-size: 12px; margin-bottom: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .content { flex: 1; min-width: 0; overflow-y: auto; padding: 18px 20px; display: flex; flex-direction: column; gap: 14px; }
+  .content::-webkit-scrollbar { width: 6px; }
+  .content::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.12); border-radius: 99px; }
+
+  .page { display: none; flex-direction: column; gap: 14px; }
+  .page.active { display: flex; animation: fadeIn 200ms var(--ease); }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+
+  .card { background: linear-gradient(160deg, rgba(28, 33, 56, 0.56), rgba(16, 19, 32, 0.68)); backdrop-filter: blur(22px) saturate(160%); border: 1px solid var(--border); border-radius: 16px; padding: 16px 18px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.32), inset 0 1px 0 var(--shine); }
+  .card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 12px; }
+  .card-head > .row { flex-wrap: nowrap; flex: 0 0 auto; }
+  .card-title { font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+  .card-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+  .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+
+  .kpi { background: rgba(8, 10, 18, 0.54); border: 1px solid var(--border); border-radius: 14px; padding: 13px 14px; }
+  .kpi-lbl { font-size: 11.5px; color: var(--muted); }
+  .kpi-num { font: 700 20px/1.3 Consolas, monospace; margin-top: 4px; color: var(--text); }
+  .kpi-sub { font-size: 11px; color: var(--faint); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .field { display: flex; flex-direction: column; gap: 5px; flex: 1; min-width: 170px; }
+  .field label { font-size: 11.5px; color: var(--muted); }
+
+  input.glass-input, select.glass-input {
+    height: 38px; padding: 0 12px; border-radius: 10px; background: rgba(8, 10, 18, 0.72);
+    border: 1px solid var(--border); color: var(--text); font: 13px/1 Consolas, "Microsoft YaHei UI", monospace; outline: none; user-select: text;
+  }
+  input.glass-input:focus, select.glass-input:focus { border-color: rgba(129, 140, 248, 0.7); box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.18); }
+
+  button.btn {
+    height: 38px; padding: 0 15px; border-radius: 11px; border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.06); color: var(--text); font: 13px/1 inherit; font-weight: 500;
+    display: inline-flex; align-items: center; gap: 7px; cursor: pointer; transition: 160ms var(--ease);
+    white-space: nowrap; flex: 0 0 auto;
+  }
+  button.btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); border-color: var(--border-hi); }
+  button.btn:active:not(:disabled) { transform: scale(0.97); }
+  button.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.btn.primary { background: linear-gradient(135deg, #6366f1, #0ea5e9); border-color: rgba(165, 180, 252, 0.45); color: #fff; font-weight: 600; box-shadow: 0 6px 20px rgba(99, 102, 241, 0.34), inset 0 1px 0 rgba(255,255,255,0.28); }
+  button.btn.emerald { background: rgba(16, 185, 129, 0.18); border-color: rgba(52, 211, 153, 0.38); color: #6ee7b7; }
+  button.btn.danger { background: rgba(244, 63, 94, 0.16); border-color: rgba(251, 113, 133, 0.35); color: #fda4af; }
+  button.btn.sm { height: 30px; padding: 0 10px; font-size: 12px; border-radius: 8px; }
+
+  .table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  .table th { text-align: left; color: var(--muted); font-weight: 600; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+  .table td { padding: 8px 10px; border-bottom: 1px solid rgba(255,255,255,0.04); user-select: text; }
+
+  .code-box { padding: 10px 12px; border-radius: 10px; background: rgba(6, 8, 14, 0.72); border: 1px solid var(--border); font: 12px/1.55 Consolas, monospace; color: #c7d2fe; user-select: text; white-space: pre-wrap; word-break: break-all; }
+  .log-box { height: 430px; overflow-y: auto; padding: 12px 14px; border-radius: 12px; background: rgba(6, 8, 14, 0.78); border: 1px solid var(--border); font: 12px/1.65 Consolas, monospace; color: #b7c2da; user-select: text; }
+  .log-box div { white-space: pre-wrap; word-break: break-all; }
+
+  .footer-bar { height: 34px; flex: 0 0 auto; padding: 0 18px; border-top: 1px solid var(--border); background: rgba(10, 12, 22, 0.56); display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--muted); }
+  #msg { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
+</style>
+</head>
+<body>
+  <div class="aurora">
+    <div class="blob a"></div><div class="blob b"></div><div class="blob c"></div>
+  </div>
+  <div class="rz n" data-rz="n"></div><div class="rz s" data-rz="s"></div>
+  <div class="rz w" data-rz="w"></div><div class="rz e" data-rz="e"></div>
+  <div class="rz nw" data-rz="nw"></div><div class="rz ne" data-rz="ne"></div>
+  <div class="rz sw" data-rz="sw"></div><div class="rz se" data-rz="se"></div>
+
+  <div class="shell">
+    <header class="titlebar" id="titlebar">
+      <div class="brand">
+        <div class="logo">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
+        </div>
+        <div class="brand-txt">
+          <h1>SixM Pro · 独立专服中转控制台</h1>
+          <span>专为 i7-9750H (12线程) + 16GB 笔记本无头开服深度调优 · 16 MiB UDP 缓冲</span>
+        </div>
+      </div>
+
+      <div class="top-right">
+        <span class="pill"><i class="dot" id="dSrv"></i><b id="tSrv">离线</b></span>
+        <span class="pill">在线 <b id="tOnline">0 / 32</b></span>
+        <span class="pill">警察 <b id="tPolice">关闭</b></span>
+        <span class="pill" id="pillNet">内网 <b id="tLan">127.0.0.1:30120</b></span>
+        <div class="win-btns">
+          <button class="win-btn" id="btnMin" title="最小化">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          </button>
+          <button class="win-btn" id="btnMax" title="最大化">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>
+          </button>
+          <button class="win-btn close" id="btnClose" title="关闭">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div class="main">
+      <aside class="sidebar">
+        <nav class="nav-list">
+          <button class="nav-btn active" data-tab="overview">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+            性能总览
+          </button>
+          <button class="nav-btn" data-tab="players">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            玩家与封禁
+          </button>
+          <button class="nav-btn" data-tab="world">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/></svg>
+            世界与同步
+          </button>
+          <button class="nav-btn" data-tab="tunnel">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
+            穿透与开服包
+          </button>
+          <button class="nav-btn" data-tab="logs">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+            终端日志
+          </button>
+        </nav>
+
+        <div class="mini-card">
+          <b id="sideCpu">硬件读取中…</b>
+          <span id="sideTune">16 MiB UDP · 45s 宽限</span>
+        </div>
+      </aside>
+
+      <main class="content">
+        <!-- 页面 1: 性能总览 -->
+        <section class="page active" id="page-overview">
+          <div class="grid-4">
+            <div class="kpi">
+              <div class="kpi-lbl">CPU 实时占用</div>
+              <div class="kpi-num" id="kCpu">0%</div>
+              <div class="kpi-sub" id="kCpuSub">—</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-lbl">物理内存 (16GB)</div>
+              <div class="kpi-num" id="kRam">0%</div>
+              <div class="kpi-sub" id="kRamSub">—</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-lbl">在线玩家 / 上限</div>
+              <div class="kpi-num" id="kPlayers">0 / 32</div>
+              <div class="kpi-sub" id="kObjSub">同步实体 0 个</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-lbl">安全与密码</div>
+              <div class="kpi-num" id="kLock">公开</div>
+              <div class="kpi-sub" id="kBanSub">封禁 0 人</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">一键启停与笔记本性能调度</div>
+                <div class="card-sub">启动时自动向内核注入 <code>SIXM_THREADS</code>、<code>SIXM_UDP_BUF_MB</code> 与 <code>ABOVE_NORMAL</code> 调度优先级；同局域网/EasyTier 自动每 2.5s 广播房间信标。</div>
+              </div>
+              <div class="row">
+                <button class="btn primary" id="btnToggleServer">启动独立专服</button>
+                <button class="btn" id="btnAutoRestart">崩服自启：开</button>
+                <button class="btn" id="btnBeacon">LAN广播：开</button>
+              </div>
+            </div>
+
+            <div class="row">
+              <div class="field">
+                <label>专服安装目录</label>
+                <input class="glass-input" id="inpDir" readonly />
+              </div>
+              <button class="btn" id="btnPickDir" style="align-self:flex-end">切换目录</button>
+              <button class="btn" id="btnOpenDir" style="align-self:flex-end">打开目录</button>
+              <button class="btn" id="btnFirewall" style="align-self:flex-end">放行 UDP 防火墙</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">快速邀请好友（客户端零配置粘贴即进）</div>
+                <div class="card-sub">证书指纹：<code id="lblFp">—</code></div>
+              </div>
+              <div class="row">
+                <button class="btn emerald" id="btnCopyInvite">复制邀请文案</button>
+                <button class="btn" id="btnCopyLink">复制 sixm:// 链接</button>
+              </div>
+            </div>
+            <div class="code-box" id="boxInvite">等待服务器设置…</div>
+          </div>
+        </section>
+
+        <!-- 页面 2: 玩家与封禁 -->
+        <section class="page" id="page-players">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">房间容量与准入密码（支持在线热生效）</div>
+                <div class="card-sub">已进房间的玩家不受改密码影响，新加入好友需使用新密码。</div>
+              </div>
+            </div>
+            <div class="row">
+              <div class="field" style="max-width:160px">
+                <label>最大玩家数</label>
+                <input class="glass-input" id="inpMax" type="number" min="1" max="128" />
+              </div>
+              <button class="btn" id="btnSaveMax" style="align-self:flex-end">热改人数上限</button>
+              <div class="field">
+                <label>房间密码（留空即公开房间）</label>
+                <input class="glass-input" id="inpPass" placeholder="留空公开 / 输入新密码立即生效" />
+              </div>
+              <button class="btn primary" id="btnSavePass" style="align-self:flex-end">热改密码</button>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-head">
+                <div class="card-title">在线玩家列表</div>
+              </div>
+              <table class="table">
+                <thead><tr><th>ID / 昵称</th><th>延迟</th><th>操作</th></tr></thead>
+                <tbody id="tbPlayers"><tr><td colspan="3" style="color:var(--muted)">暂无玩家在线</td></tr></tbody>
+              </table>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div class="card-title">封禁名单 (bans.json)</div>
+              </div>
+              <table class="table">
+                <thead><tr><th>玩家 / 公钥前缀</th><th>操作</th></tr></thead>
+                <tbody id="tbBans"><tr><td colspan="2" style="color:var(--muted)">暂无封禁记录</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- 页面 3: 世界与同步 -->
+        <section class="page" id="page-world">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">全房世界同步与警察开关</div>
+                <div class="card-sub">已修复 2~3 人自由模式载具/人物/天气/警察不同步：通过服务端控制平面实时广播给所有在线与后续加入的玩家。</div>
+              </div>
+              <button class="btn" id="btnSaveWorld">立即保存世界快照</button>
+            </div>
+
+            <div class="row" style="margin-bottom:12px">
+              <div class="field" style="max-width:160px">
+                <label>游戏时间 (HH:MM)</label>
+                <input class="glass-input" id="inpTime" placeholder="12:00" />
+              </div>
+              <div class="field">
+                <label>天气预设</label>
+                <select class="glass-input" id="selWeather">
+                  <option value="">保持各端默认 / 不强制</option>
+                  <option value="extrasunny">艳阳天 (extrasunny)</option>
+                  <option value="clear">晴朗 (clear)</option>
+                  <option value="clouds">多云 (clouds)</option>
+                  <option value="rain">下雨 (rain)</option>
+                  <option value="thunder">雷暴 (thunder)</option>
+                  <option value="foggy">大雾 (foggy)</option>
+                </select>
+              </div>
+              <div class="field" style="max-width:150px">
+                <label>街景车流/路人</label>
+                <select class="glass-input" id="selAmbient">
+                  <option value="true">开启同步</option>
+                  <option value="false">关闭路人车流</option>
+                </select>
+              </div>
+              <button class="btn primary" id="btnApplyWorld" style="align-self:flex-end">应用并同步全房</button>
+            </div>
+
+            <div class="row">
+              <button class="btn" id="btnPolice">全房警察通缉：关闭</button>
+              <input class="glass-input" id="inpSay" placeholder="向房间内所有玩家顶部广播一条系统公告…" />
+              <button class="btn emerald" id="btnSay">发送全服公告</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 页面 4: 穿透与开服包 -->
+        <section class="page" id="page-tunnel">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">房间名、自定义端口与公网地址</div>
+                <div class="card-sub">无论你使用 EasyTier 组网 IP、ChmlFrp / Playit 隧道域名，还是家庭宽带公网 IP，填在这里即可生成完整邀请卡。</div>
+              </div>
+              <button class="btn" id="btnFrpc" disabled>未检测到 frpc.exe</button>
+            </div>
+            <div class="row" style="margin-bottom:12px">
+              <div class="field">
+                <label>房间展示名称</label>
+                <input class="glass-input" id="inpRoomName" />
+              </div>
+              <div class="field" style="max-width:140px">
+                <label>本机 UDP 端口</label>
+                <input class="glass-input" id="inpPort" type="number" min="1" max="65535" />
+              </div>
+              <div class="field">
+                <label>公网 / 穿透地址（例：gz.3.frp.one:35917）</label>
+                <input class="glass-input" id="inpPublic" placeholder="留空则使用局域网地址" />
+              </div>
+              <button class="btn primary" id="btnSaveMeta" style="align-self:flex-end">保存连接设置</button>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <div class="card-title">一键导出笔记本独立开服绿色包</div>
+                  <div class="card-sub">零 GTA6 游戏本体文件、体积仅 ~10MB。拷到那台 i7-9750H + 1050 笔记本解压后双击「一键启动独立服务器.cmd」直接开服当主机中转！</div>
+                </div>
+              </div>
+              <button class="btn primary" id="btnExport">导出绿色开服压缩包 (.zip)</button>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <div class="card-title">仓库内核同步 (kxbqn03/sixm-pro)</div>
+                  <div class="card-sub" id="lblRemoteInfo">检查与同步最新服务端二进制与官方资源，绝不覆盖密钥与 server.toml。</div>
+                </div>
+              </div>
+              <div class="row">
+                <button class="btn" id="btnCheckUpd">检查更新</button>
+                <button class="btn emerald" id="btnUpdSrv">在线同步服务端核心</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 页面 5: 日志 -->
+        <section class="page" id="page-logs">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">实时专服 stdout / stderr 与控制日志</div>
+              </div>
+            </div>
+            <div class="log-box" id="log"><div>就绪。</div></div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <footer class="footer-bar">
+      <div id="msg">准备就绪</div>
+      <div>SixM Pro Server · v<span id="lblFootVer">1.0.0</span></div>
+    </footer>
+  </div>
+
+<script>
+(function () {
+  const $ = (s) => document.querySelector(s);
+  const $$ = (s) => Array.from(document.querySelectorAll(s));
+  function send(cmd, value) {
+    const raw = JSON.stringify(value === undefined ? { cmd } : { cmd, value });
+    if (window.ipc && window.ipc.postMessage) return window.ipc.postMessage(raw);
+    if (window.chrome && window.chrome.webview) return window.chrome.webview.postMessage(raw);
+  }
+
+  $('#titlebar').addEventListener('mousedown', (e) => {
+    if (e.button === 0 && !e.target.closest('button')) send('winDrag');
+  });
+  $$('.rz').forEach((el) => {
+    el.addEventListener('mousedown', (e) => { if (e.button === 0) send('winResize', el.dataset.rz); });
+  });
+  $('#btnMin').onclick = () => send('winMin');
+  $('#btnMax').onclick = () => send('winMax');
+  $('#btnClose').onclick = () => send('winClose');
+
+  $$('.nav-btn').forEach((btn) => {
+    btn.onclick = () => {
+      $$('.nav-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      $$('.page').forEach((p) => p.classList.toggle('active', p.id === 'page-' + btn.dataset.tab));
+    };
+  });
+
+  const seeded = new Set();
+  const seedOnce = (sel, val) => {
+    const el = $(sel);
+    if (el && !seeded.has(sel) && document.activeElement !== el && val !== undefined) {
+      el.value = String(val);
+      seeded.add(sel);
+    }
+  };
+  const setText = (sel, txt) => { const el = $(sel); if (el && el.textContent !== txt) el.textContent = txt; };
+  const setDot = (sel, cls) => { const el = $(sel); if (el && el.className !== 'dot ' + cls) el.className = 'dot ' + cls; };
+
+  let lastState = null;
+  let lastLogLen = 0;
+
+  $('#btnToggleServer').onclick = () => send('toggleServer');
+  $('#btnAutoRestart').onclick = () => send('toggleAutoRestart');
+  $('#btnBeacon').onclick = () => send('toggleBeacon');
+  $('#btnPickDir').onclick = () => send('pickServerDir');
+  $('#btnOpenDir').onclick = () => send('openDir');
+  $('#btnFirewall').onclick = () => send('firewall');
+  $('#btnFrpc').onclick = () => send('toggleFrpc');
+  $('#btnSaveWorld').onclick = () => send('saveWorld');
+  $('#btnPolice').onclick = () => send('togglePolice');
+  $('#btnExport').onclick = () => send('exportBundle');
+  $('#btnCheckUpd').onclick = () => send('checkUpdate');
+  $('#btnUpdSrv').onclick = () => send('updateServer');
+
+  $('#btnSaveMax').onclick = () => send('setMaxPlayers', $('#inpMax').value);
+  $('#btnSavePass').onclick = () => send('setPassword', $('#inpPass').value);
+  $('#btnSay').onclick = () => {
+    const txt = $('#inpSay').value.trim();
+    if (txt) { send('say', txt); $('#inpSay').value = ''; }
+  };
+  $('#btnApplyWorld').onclick = () => send('setWorld', JSON.stringify({
+    time: $('#inpTime').value,
+    weather: $('#selWeather').value,
+    ambient: $('#selAmbient').value === 'true',
+  }));
+  $('#btnSaveMeta').onclick = () => send('setMeta', JSON.stringify({
+    roomName: $('#inpRoomName').value,
+    port: Number($('#inpPort').value || 30120),
+    publicAddr: $('#inpPublic').value,
+  }));
+
+  const copyText = async (txt, label) => {
+    if (!txt) return;
+    try { await navigator.clipboard.writeText(txt); send('copied', label); }
+    catch (_) { prompt('请复制以下内容：', txt); }
+  };
+  $('#btnCopyInvite').onclick = () => copyText(lastState ? lastState.inviteText : '', '邀请文案');
+  $('#btnCopyLink').onclick = () => copyText(lastState ? lastState.roomLink : '', 'sixm:// 链接');
+
+  window.pull = (s) => {
+    if (!s) return;
+    lastState = s;
+    try {
+      setText('#lblFootVer', s.version || '1.0.0');
+      setDot('#dSrv', s.running ? 'ok' : 'bad');
+      setText('#tSrv', s.running ? '在线运行中' : '已离线');
+      setText('#tOnline', `${s.playersCount || 0} / ${s.maxPlayers || 32}`);
+      setText('#tPolice', s.policeOn ? '开启' : '关闭');
+      setText('#tLan', s.publicAddr || s.lanAddr || '127.0.0.1:30120');
+      setText('#msg', s.msg || '准备就绪');
+
+      if (s.hw) {
+        setText('#kCpu', `${s.hw.cpu_usage_pct}%`);
+        setText('#kCpuSub', `${s.hw.cpu_brand} (${s.hw.cpu_cores} 线程)`);
+        setText('#kRam', `${s.hw.ram_usage_pct}%`);
+        setText('#kRamSub', `${(s.hw.ram_used_mb / 1024).toFixed(1)} / ${(s.hw.ram_total_mb / 1024).toFixed(1)} GB`);
+        setText('#sideCpu', `${s.hw.cpu_brand.slice(0, 22)}`);
+        setText('#sideTune', s.hw.tuning_badge || '16 MiB UDP');
+      }
+
+      setText('#kPlayers', `${s.playersCount || 0} / ${s.maxPlayers || 32}`);
+      setText('#kObjSub', `共享实体 ${s.objectsCount || 0} 个`);
+      setText('#kLock', s.locked ? '需密码' : '公开');
+      setText('#kBanSub', `已封禁 ${s.bansCount || 0} 人`);
+
+      const srvBtn = $('#btnToggleServer');
+      srvBtn.textContent = s.running ? '安全停止专服' : '启动独立专服';
+      srvBtn.className = 'btn ' + (s.running ? 'danger' : 'primary');
+
+      setText('#btnAutoRestart', '崩服自启：' + (s.autoRestart ? '开' : '关'));
+      setText('#btnBeacon', 'LAN广播：' + (s.autoBeacon ? '开' : '关'));
+      setText('#btnPolice', '全房警察通缉：' + (s.policeOn ? '已开启（同步）' : '已关闭'));
+      $('#inpDir').value = s.serverDir || '未找到 sixm-server.exe';
+      setText('#lblFp', s.fingerprint || '启动一次后生成');
+      setText('#boxInvite', s.inviteText || '');
+      setText('#lblRemoteInfo', s.remoteTag ? `远端最新版本：${s.remoteTag}` : '更新源：kxbqn03/sixm-pro');
+
+      const frpcBtn = $('#btnFrpc');
+      frpcBtn.disabled = !s.hasFrpc;
+      frpcBtn.textContent = !s.hasFrpc ? '未检测到 frpc.exe' : (s.frpcRunning ? '停止 frpc 穿透' : '启动 frpc 穿透');
+
+      seedOnce('#inpMax', s.maxPlayers || 32);
+      seedOnce('#inpRoomName', s.roomName || 'SixM Pro 极速专服');
+      seedOnce('#inpPort', s.port || 30120);
+      seedOnce('#inpPublic', s.publicAddr || '');
+      seedOnce('#inpTime', s.worldTime || '12:00');
+
+      const pKey = JSON.stringify(s.players || []);
+      const tbP = $('#tbPlayers');
+      if (tbP.dataset.key !== pKey) {
+        tbP.dataset.key = pKey;
+        tbP.innerHTML = '';
+        if (!s.players || !s.players.length) {
+          tbP.innerHTML = '<tr><td colspan="3" style="color:var(--muted)">暂无玩家在线</td></tr>';
+        } else {
+          s.players.forEach((p) => {
+            const tr = document.createElement('tr');
+            tr.innerHTML = `<td>#${p.id} ${p.name}</td><td>${p.ping_ms != null ? p.ping_ms + ' ms' : '—'}</td><td></td>`;
+            const td = tr.lastElementChild;
+            const bk = document.createElement('button');
+            bk.className = 'btn sm'; bk.textContent = '踢出'; bk.onclick = () => send('kick', '#' + p.id);
+            const bb = document.createElement('button');
+            bb.className = 'btn sm danger'; bb.style.marginLeft = '6px'; bb.textContent = '封禁'; bb.onclick = () => send('ban', '#' + p.id);
+            td.appendChild(bk); td.appendChild(bb);
+            tbP.appendChild(tr);
+          });
+        }
+      }
+
+      const bKey = JSON.stringify(s.bans || []);
+      const tbB = $('#tbBans');
+      if (tbB.dataset.key !== bKey) {
+        tbB.dataset.key = bKey;
+        tbB.innerHTML = '';
+        if (!s.bans || !s.bans.length) {
+          tbB.innerHTML = '<tr><td colspan="2" style="color:var(--muted)">暂无封禁记录</td></tr>';
+        } else {
+          s.bans.forEach((b) => {
+            const tr = document.createElement('tr');
+            tr.innerHTML = `<td>${b.name || '未知'} (${(b.key || '').slice(0, 12)})</td><td></td>`;
+            const btn = document.createElement('button');
+            btn.className = 'btn sm'; btn.textContent = '解封'; btn.onclick = () => send('unban', b.key);
+            tr.lastElementChild.appendChild(btn);
+            tbB.appendChild(tr);
+          });
+        }
+      }
+
+      const log = s.log || [];
+      const logBox = $('#log');
+      if (log.length < lastLogLen) { logBox.innerHTML = ''; lastLogLen = 0; }
+      if (log.length > lastLogLen) {
+        const near = logBox.scrollHeight - logBox.scrollTop - logBox.clientHeight < 40;
+        if (lastLogLen === 0 && logBox.firstChild && logBox.firstChild.textContent === '就绪。') logBox.innerHTML = '';
+        const frag = document.createDocumentFragment();
+        for (let i = lastLogLen; i < log.length; i++) {
+          const d = document.createElement('div');
+          d.textContent = log[i];
+          frag.appendChild(d);
+        }
+        logBox.appendChild(frag);
+        lastLogLen = log.length;
+        if (near) logBox.scrollTop = logBox.scrollHeight;
+      }
+    } catch (_) {}
+  };
+
+  setInterval(() => { try { send('poll'); } catch (_) {} }, 800);
+  send('poll');
+})();
+</script>
+</body>
+</html>

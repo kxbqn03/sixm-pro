@@ -1,0 +1,12 @@
+target/
+dist/
+*.exe
+*.dll
+*.pdb
+*.log
+*.bak
+*.zip
+apps/sixm-pro-client/assets/*.dll
+apps/sixm-pro-client/assets/*.exe
+**/*.WebView2/
+Cargo.lock.bak

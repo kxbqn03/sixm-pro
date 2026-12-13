@@ -1,0 +1,15 @@
+[package]
+name = "sixm-pro-client"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "SixM-Pro-Client"
+path = "src/main.rs"
+
+[dependencies]
+sixm-pro-core.workspace = true
+rfd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+windows.workspace = true

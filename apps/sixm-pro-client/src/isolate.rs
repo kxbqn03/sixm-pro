@@ -1,0 +1,239 @@
+//! 单机 / 联机存档彻底隔离（`data-online\`）+ 自由模式保障 + SixM 客户端数据/键位/进房写入。
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+pub fn larp_mods_root() -> PathBuf {
+    if let Some(p) = std::env::var_os("SIXM_PRO_MODS_ROOT") {
+        return PathBuf::from(p);
+    }
+    let base = std::env::var_os("LARP_DATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("larp")))
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("mods-data")
+}
+
+pub fn sixm_data_dir() -> PathBuf {
+    larp_mods_root().join("sixm")
+}
+
+pub fn control_file(root: &Path) -> PathBuf {
+    root.join("logs").join("sixm-control.txt")
+}
+
+pub fn online_data_root(root: &Path) -> PathBuf {
+    root.join("data-online")
+}
+
+/// 从 `<root>\data\` 探测 8 位十六进制 Title ID（含 `saves` 或 `settings.ini`），找不到则回退 `7952987A`。
+pub fn detect_title_id(root: &Path) -> String {
+    let data = root.join("data");
+    if let Ok(rd) = fs::read_dir(&data) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_dir() && (p.join("saves").is_dir() || p.join("settings.ini").is_file()) {
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    if !name.eq_ignore_ascii_case("temp") && !name.eq_ignore_ascii_case("storage") {
+                        return name.to_string();
+                    }
+                }
+            }
+        }
+    }
+    "7952987A".to_string()
+}
+
+pub fn singleplayer_save_dir(root: &Path) -> PathBuf {
+    let tid = detect_title_id(root);
+    root.join("data").join(tid).join("saves")
+}
+
+pub fn online_save_dir(root: &Path) -> PathBuf {
+    let tid = detect_title_id(root);
+    online_data_root(root).join(tid).join("saves")
+}
+
+fn copy_settings_files(sp_title: &Path, online_title: &Path, overwrite: bool) -> Result<usize, String> {
+    let mut copied = 0usize;
+    let pairs = [
+        (sp_title.join("settings.ini"), online_title.join("settings.ini")),
+        (sp_title.join("menu_style.ini"), online_title.join("menu_style.ini")),
+        (
+            sp_title.join("storage").join("settings").join("settings.xml"),
+            online_title.join("storage").join("settings").join("settings.xml"),
+        ),
+    ];
+    for (src, dst) in pairs {
+        if !src.is_file() {
+            continue;
+        }
+        if dst.is_file() && !overwrite {
+            continue;
+        }
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("创建目录 {} 失败：{e}", parent.display()))?;
+        }
+        fs::copy(&src, &dst).map_err(|e| format!("同步 {} 失败：{e}", dst.display()))?;
+        copied += 1;
+    }
+    Ok(copied)
+}
+
+/// 初始化独立联机目录 `<root>\data-online\<title_id>\`（绝不复制单机 `saves\`）。
+pub fn prepare_online_data(root: &Path) -> Result<String, String> {
+    let tid = detect_title_id(root);
+    let sp_title = root.join("data").join(&tid);
+    let on_title = online_data_root(root).join(&tid);
+    fs::create_dir_all(on_title.join("saves"))
+        .map_err(|e| format!("创建联机存档目录失败：{e}"))?;
+    fs::create_dir_all(on_title.join("storage").join("settings"))
+        .map_err(|e| format!("创建联机设置目录失败：{e}"))?;
+    let n = copy_settings_files(&sp_title, &on_title, false)?;
+    Ok(if n > 0 {
+        format!("已准备独立联机目录 data-online\\{tid}，首次迁移 {n} 项画质配置（单机存档未动）")
+    } else {
+        format!("独立联机目录 data-online\\{tid} 已就绪（单机存档受保护）")
+    })
+}
+
+/// 强制将单机画质与界面配置覆盖同步到 `data-online`，绝不动任何存档。
+pub fn sync_graphics_to_online(root: &Path) -> Result<String, String> {
+    let tid = detect_title_id(root);
+    let sp_title = root.join("data").join(&tid);
+    let on_title = online_data_root(root).join(&tid);
+    fs::create_dir_all(on_title.join("saves")).map_err(|e| e.to_string())?;
+    let n = copy_settings_files(&sp_title, &on_title, true)?;
+    Ok(if n > 0 {
+        format!("已把单机 {n} 项画质/设置同步到联机目录（单机与联机存档均未改动）")
+    } else {
+        "单机目录里还没有找到 settings.ini / menu_style.ini，无可同步项".into()
+    })
+}
+
+/// 清空联机存档（仅重置 `data-online\<tid>\saves`，绝对只读保护单机 `data\`）。
+pub fn reset_online_save(root: &Path) -> Result<String, String> {
+    let tid = detect_title_id(root);
+    let saves = online_data_root(root).join(&tid).join("saves");
+    if saves.exists() {
+        fs::remove_dir_all(&saves).map_err(|e| format!("清空联机存档失败：{e}"))?;
+    }
+    fs::create_dir_all(&saves).map_err(|e| format!("重建联机存档目录失败：{e}"))?;
+    Ok(format!("已清空联机独立存档 data-online\\{tid}\\saves（单机存档完好无损）"))
+}
+
+/// 若之前单机开启了 `larp_freemode/story.txt`，联机启动前临时备份移走，确保全员处于自由模式（zone 0）。
+pub fn ensure_freemode_for_online() -> Option<String> {
+    let fm_dir = larp_mods_root().join("larp_freemode");
+    let story = fm_dir.join("story.txt");
+    if !story.is_file() {
+        return None;
+    }
+    let bak = fm_dir.join("story.txt.sp.bak");
+    let _ = fs::remove_file(&bak);
+    match fs::rename(&story, &bak) {
+        Ok(_) => Some("检测到 story.txt 已自动切换为联机自由模式（备份为 story.txt.sp.bak，防剧情进度不一致）".into()),
+        Err(_) => None,
+    }
+}
+
+pub fn read_keys() -> (String, String) {
+    let mut menu = "END".to_string();
+    let mut console = "F8".to_string();
+    let text = fs::read_to_string(sixm_data_dir().join("keys.txt")).unwrap_or_default();
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let v = v.trim().to_ascii_uppercase();
+        if v.is_empty() {
+            continue;
+        }
+        match k.trim() {
+            "menu" => menu = v,
+            "console" => console = v,
+            _ => {}
+        }
+    }
+    (menu, console)
+}
+
+pub fn set_keys(menu: &str, console: &str) -> Result<(), String> {
+    let dir = sixm_data_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("建 {} 失败：{e}", dir.display()))?;
+    let p = dir.join("keys.txt");
+    let old = fs::read_to_string(&p).unwrap_or_default();
+    let ride = old
+        .lines()
+        .filter_map(|l| l.split_once('='))
+        .find(|(k, _)| k.trim() == "ride")
+        .map(|(_, v)| v.trim().to_string())
+        .unwrap_or_else(|| "H".into());
+    fs::write(&p, format!("menu={menu}\nconsole={console}\nride={ride}\n"))
+        .map_err(|e| format!("写 keys.txt 失败：{e}"))?;
+    Ok(())
+}
+
+pub fn write_pending_join(addr: &str) -> Result<PathBuf, String> {
+    let dir = sixm_data_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("建 {} 失败：{e}", dir.display()))?;
+    let p = dir.join("pending-join.txt");
+    fs::write(&p, format!("connect {addr}\n")).map_err(|e| format!("写 pending-join 失败：{e}"))?;
+    Ok(p)
+}
+
+pub fn append_control(root: &Path, addr: &str, password: Option<&str>) -> Result<(), String> {
+    let path = control_file(root);
+    if let Some(d) = path.parent() {
+        fs::create_dir_all(d).map_err(|e| format!("建 logs 目录失败：{e}"))?;
+    }
+    let id = format!("sixm{}", sixm_pro_core::epoch_millis_stamp().replace('.', ""));
+    let line = match password {
+        Some(pw) => format!("{id} mod sixm connect {addr} {pw}\n"),
+        None => format!("{id} mod sixm connect {addr}\n"),
+    };
+    let mut f = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| format!("写控制文件失败：{e}"))?;
+    f.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
+    f.flush().ok();
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn online_isolation_copies_settings_without_touching_singleplayer_saves() {
+        let root = std::env::temp_dir().join("sixm_pro_iso_test");
+        let _ = fs::remove_dir_all(&root);
+        let sp_saves = root.join("data").join("7952987A").join("saves").join("slot0");
+        fs::create_dir_all(&sp_saves).unwrap();
+        fs::write(sp_saves.join("save.dat"), b"singleplayer-progress").unwrap();
+        fs::write(root.join("data").join("7952987A").join("settings.ini"), b"preset=high\n").unwrap();
+
+        let msg = prepare_online_data(&root).unwrap();
+        assert!(msg.contains("7952987A"), "{msg}");
+        assert!(root.join("data-online").join("7952987A").join("settings.ini").is_file());
+        assert!(
+            !root
+                .join("data-online")
+                .join("7952987A")
+                .join("saves")
+                .join("slot0")
+                .exists(),
+            "联机目录绝不能混入单机存档"
+        );
+
+        let on_save = root.join("data-online").join("7952987A").join("saves").join("online.dat");
+        fs::write(&on_save, b"online").unwrap();
+        reset_online_save(&root).unwrap();
+        assert!(!on_save.exists());
+        assert!(sp_saves.join("save.dat").is_file(), "单机存档必须完好无损");
+        let _ = fs::remove_dir_all(&root);
+    }
+}
