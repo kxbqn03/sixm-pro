@@ -235,6 +235,46 @@
   }
   .log-box { height: 430px; overflow-y: auto; padding: 12px 14px; border-radius: 12px; background: rgba(6, 8, 14, 0.78); border: 1px solid var(--border); font: 12px/1.65 Consolas, monospace; color: #b7c2da; user-select: text; }
   .log-box div { white-space: pre-wrap; word-break: break-all; }
+  .health-strip {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 10px 14px;
+    border-radius: 14px;
+    background: rgba(16, 20, 34, 0.62);
+    border: 1px solid var(--border);
+  }
+  .h-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    font-size: 11px;
+    color: var(--muted);
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    white-space: nowrap;
+  }
+  .h-chip i { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); display: inline-block; }
+  .h-chip.ok { color: #b7f7dc; border-color: rgba(52, 211, 153, 0.3); background: rgba(52, 211, 153, 0.08); }
+  .h-chip.ok i { background: var(--emerald); box-shadow: 0 0 8px var(--emerald); }
+  .h-chip.warn { color: #fde68a; border-color: rgba(245, 158, 11, 0.34); background: rgba(245, 158, 11, 0.09); }
+  .h-chip.warn i { background: var(--amber); box-shadow: 0 0 8px var(--amber); }
+  .h-chip.bad { color: #fecaca; border-color: rgba(248, 113, 113, 0.35); background: rgba(248, 113, 113, 0.09); }
+  .h-chip.bad i { background: var(--red); box-shadow: 0 0 8px var(--red); }
+  .log-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .log-chip {
+    padding: 5px 11px; border-radius: 999px; border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.04); color: var(--muted); font-size: 11px; cursor: pointer;
+    transition: all .15s;
+  }
+  .log-chip:hover { color: var(--text); border-color: var(--border-hi); }
+  .log-chip.active { background: rgba(124, 140, 255, 0.22); border-color: rgba(124, 140, 255, 0.55); color: #eef2ff; }
+  .log-line-err { color: #fca5a5; }
+  .log-line-warn { color: #fcd34d; }
+  .log-line-ok { color: #86efac; }
 
   .modal-mask {
     position: fixed;
@@ -369,6 +409,14 @@
               <div class="kpi-num" id="kLock">公开</div>
               <div class="kpi-sub" id="kBanSub">封禁 0 人</div>
             </div>
+          </div>
+
+          <div class="health-strip" id="healthStrip">
+            <span class="h-chip" id="hcSrvExe"><i></i>专服核心：检测中</span>
+            <span class="h-chip" id="hcControl"><i></i>控制通道：待连接</span>
+            <span class="h-chip" id="hcFrpc"><i></i>穿透 frpc：未启动</span>
+            <span class="h-chip" id="hcPort"><i></i>端口校验：待检查</span>
+            <span class="h-chip" id="hcSnap"><i></i>滚动快照：—</span>
           </div>
 
           <div class="card">
@@ -583,6 +631,37 @@
               <button class="btn emerald" id="btnSay">发送全服公告</button>
             </div>
           </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">房主自动化：进房欢迎语 · 定时公告 · 自动滚动快照</div>
+                <div class="card-sub">支持模板占位符 <code>{name}</code>（玩家名）与 <code>{players}</code>（当前人数）；快照保留最近 5 份于 <code>world-snapshots/</code>，关服或崩服前自动护航。</div>
+              </div>
+              <span class="pill" id="lblSnapCount">已存 0/5 份</span>
+            </div>
+            <div class="row" style="margin-bottom:10px">
+              <div class="field">
+                <label>玩家进房欢迎语（MOTD，留空关闭）</label>
+                <input class="glass-input" id="inpWelcome" placeholder="例：欢迎 {name} 进入，当前在线 {players} 人！" />
+              </div>
+              <div class="field">
+                <label>定时全服公告内容（留空关闭）</label>
+                <input class="glass-input" id="inpAnnounce" placeholder="例：严禁恶意撞车，祝游玩愉快！" />
+              </div>
+            </div>
+            <div class="row">
+              <div class="field" style="max-width:170px">
+                <label>定时公告间隔（分钟，0=关）</label>
+                <input class="glass-input" id="inpAnnInterval" type="number" min="0" max="1440" />
+              </div>
+              <div class="field" style="max-width:170px">
+                <label>自动快照间隔（分钟，0=关）</label>
+                <input class="glass-input" id="inpAutoSaveMins" type="number" min="0" max="1440" />
+              </div>
+              <button class="btn primary" id="btnSaveAutomation" style="align-self:flex-end">保存自动化配置</button>
+            </div>
+          </div>
         </section>
 
         <!-- 页面 4: ChmlFrp 穿透与开服包 -->
@@ -746,7 +825,22 @@
         <section class="page" id="page-logs">
           <div class="card">
             <div class="card-head">
-              <div><div class="card-title">实时专服 stdout / stderr 与穿透日志</div></div>
+              <div>
+                <div class="card-title">实时专服 stdout / stderr 与穿透日志</div>
+                <div class="card-sub">支持关键词搜索、按分类筛选，以及一键清空或打开本地日志文件。</div>
+              </div>
+              <div class="row-nowrap">
+                <button class="btn sm" id="btnOpenLogFile">打开日志文件</button>
+                <button class="btn sm danger" id="btnClearLog">清空屏幕</button>
+              </div>
+            </div>
+            <div class="log-toolbar">
+              <input class="glass-input" id="inpLogSearch" style="max-width:260px" placeholder="搜索日志关键词…" />
+              <button type="button" class="log-chip active" data-logcat="all">全部</button>
+              <button type="button" class="log-chip" data-logcat="err">错误/告警</button>
+              <button type="button" class="log-chip" data-logcat="player">玩家/房间</button>
+              <button type="button" class="log-chip" data-logcat="world">世界/同步</button>
+              <button type="button" class="log-chip" data-logcat="tunnel">穿透/端口</button>
             </div>
             <div class="log-box" id="log"><div>就绪。</div></div>
           </div>
@@ -756,7 +850,7 @@
 
     <footer class="footer-bar">
       <div id="msg">准备就绪</div>
-      <div>SixM Pro Server · v<span id="lblFootVer">1.2.0</span></div>
+      <div>SixM Pro Server · v<span id="lblFootVer">1.3.0</span></div>
     </footer>
   </div>
 
@@ -1002,6 +1096,99 @@
       ambient: $('#selAmbient').value === 'true',
     }));
   };
+
+  let autoEdited = false;
+  ['#inpWelcome', '#inpAnnounce', '#inpAnnInterval', '#inpAutoSaveMins'].forEach((sel) => {
+    const el = $(sel);
+    if (el) {
+      el.addEventListener('input', () => { autoEdited = true; });
+      el.addEventListener('change', () => { autoEdited = true; });
+    }
+  });
+  $('#btnSaveAutomation').onclick = () => {
+    autoEdited = false;
+    send('setAutomation', JSON.stringify({
+      welcome_msg: $('#inpWelcome').value,
+      announce_msg: $('#inpAnnounce').value,
+      announce_interval_mins: Number($('#inpAnnInterval').value || 0),
+      auto_save_mins: Number($('#inpAutoSaveMins').value || 0),
+    }));
+  };
+
+  let logCat = 'all';
+  let logSearch = '';
+  let allLogs = [];
+  let lastRenderedLogKey = '';
+  function setHealth(sel, level, text) {
+    const el = $(sel);
+    if (!el) return;
+    const cls = 'h-chip' + (level ? ' ' + level : '');
+    if (el.className !== cls) el.className = cls;
+    const nextHtml = '<i></i>' + text;
+    if (el.innerHTML !== nextHtml) el.innerHTML = nextHtml;
+  }
+  function matchLogCat(line, cat) {
+    if (cat === 'all') return true;
+    const s = line.toLowerCase();
+    if (cat === 'err') return /error|fail|失败|错误|异常|崩|warn|告警|不符|缺失/.test(s);
+    if (cat === 'player') return /player|玩家|join|leave|kick|ban|gather|集结|欢迎|motd/.test(s);
+    if (cat === 'world') return /weather|天气|time|snapshot|快照|world|welcome|announce|公告|存档/.test(s);
+    if (cat === 'tunnel') return /frpc|chml|tunnel|隧道|端口|port|udp|nat/.test(s);
+    return true;
+  }
+  function renderFilteredLogs() {
+    const logBox = $('#log');
+    if (!logBox) return;
+    const key = `${allLogs.length}|${logCat}|${logSearch}`;
+    if (lastRenderedLogKey === key) return;
+    const near = logBox.scrollHeight - logBox.scrollTop - logBox.clientHeight < 48;
+    const filtered = allLogs.filter((line) => {
+      if (!matchLogCat(line, logCat)) return false;
+      if (logSearch && !line.toLowerCase().includes(logSearch)) return false;
+      return true;
+    });
+    logBox.innerHTML = '';
+    if (!filtered.length) {
+      const empty = document.createElement('div');
+      empty.style.color = 'var(--muted)';
+      empty.textContent = allLogs.length ? '无匹配当前筛选条件的日志。' : '就绪。';
+      logBox.appendChild(empty);
+    } else {
+      const frag = document.createDocumentFragment();
+      for (let i = 0; i < filtered.length; i++) {
+        const line = filtered[i];
+        const d = document.createElement('div');
+        const low = line.toLowerCase();
+        if (/error|fail|失败|错误|异常|崩/.test(low)) d.className = 'log-line-err';
+        else if (/warn|告警|不符/.test(low)) d.className = 'log-line-warn';
+        else if (/就绪|成功|started|connected|已保存|saved/.test(low)) d.className = 'log-line-ok';
+        d.textContent = line;
+        frag.appendChild(d);
+      }
+      logBox.appendChild(frag);
+    }
+    lastRenderedLogKey = key;
+    if (near) logBox.scrollTop = logBox.scrollHeight;
+  }
+  $('#inpLogSearch').oninput = function () {
+    logSearch = (this.value || '').trim().toLowerCase();
+    renderFilteredLogs();
+  };
+  $$('[data-logcat]').forEach((b) => {
+    b.onclick = () => {
+      logCat = b.dataset.logcat || 'all';
+      $$('[data-logcat]').forEach((x) => x.classList.toggle('active', x === b));
+      renderFilteredLogs();
+    };
+  });
+  $('#btnClearLog').onclick = () => {
+    allLogs = [];
+    lastRenderedLogKey = '';
+    renderFilteredLogs();
+    send('clearLogs');
+  };
+  $('#btnOpenLogFile').onclick = () => send('openLogFile');
+
   $('#btnSaveMeta').onclick = () => send('setMeta', JSON.stringify({
     roomName: $('#inpRoomName').value,
     port: Number($('#inpPort').value || 30120),
@@ -1222,6 +1409,22 @@
       seedOnce('#inpTime', s.worldTime || '12:00');
       seedOnce('#inpChmlNode', chml.selected_node || '');
 
+      const snapCnt = Number(s.snapshotsCount || 0);
+      const autoSaveMins = Number(s.autoSaveMins ?? 15);
+      setHealth('#hcSrvExe', s.hasServerExe ? 'ok' : 'bad', s.hasServerExe ? '专服核心：就绪' : '专服核心：缺失');
+      setHealth('#hcControl', !s.running ? '' : (s.controlOk ? 'ok' : 'warn'), !s.running ? '控制通道：未启动' : (s.controlOk ? '控制通道：已连接' : '控制通道：连接中'));
+      setHealth('#hcFrpc', (s.frpcRunning || chml.launcher_running) ? 'ok' : (s.hasFrpcExe ? 'warn' : 'bad'), (s.frpcRunning || chml.launcher_running) ? '穿透 frpc：运行中' : (s.hasFrpcExe ? '穿透 frpc：未启动' : '穿透 frpc：缺失'));
+      setHealth('#hcPort', chml.port_mismatch_hint ? 'bad' : 'ok', chml.port_mismatch_hint ? '端口校验：不匹配' : '端口校验：一致');
+      setHealth('#hcSnap', autoSaveMins > 0 ? 'ok' : 'warn', autoSaveMins > 0 ? `滚动快照：${snapCnt}/5 (${autoSaveMins}m)` : '滚动快照：已关闭');
+      setText('#lblSnapCount', `已存 ${snapCnt}/5 份`);
+
+      if (!autoEdited) {
+        if (document.activeElement !== $('#inpWelcome')) $('#inpWelcome').value = s.welcomeMsg || '';
+        if (document.activeElement !== $('#inpAnnounce')) $('#inpAnnounce').value = s.announceMsg || '';
+        if (document.activeElement !== $('#inpAnnInterval')) $('#inpAnnInterval').value = String(s.announceIntervalMins ?? 0);
+        if (document.activeElement !== $('#inpAutoSaveMins')) $('#inpAutoSaveMins').value = String(autoSaveMins);
+      }
+
       renderTunnels(chml, s.port || 30120);
       renderNodes(chml);
 
@@ -1237,11 +1440,13 @@
             const tr = document.createElement('tr');
             tr.innerHTML = `<td>#${p.id} ${p.name}</td><td>${p.ping_ms != null ? p.ping_ms + ' ms' : '—'}</td><td></td>`;
             const td = tr.lastElementChild;
+            const bg = document.createElement('button');
+            bg.className = 'btn sm primary'; bg.style.marginRight = '6px'; bg.textContent = '集结到这里'; bg.onclick = () => send('gatherPlayer', '#' + p.id);
             const bk = document.createElement('button');
             bk.className = 'btn sm'; bk.textContent = '踢出'; bk.onclick = () => send('kick', '#' + p.id);
             const bb = document.createElement('button');
             bb.className = 'btn sm danger'; bb.style.marginLeft = '6px'; bb.textContent = '封禁'; bb.onclick = () => send('ban', '#' + p.id);
-            td.appendChild(bk); td.appendChild(bb);
+            td.appendChild(bg); td.appendChild(bk); td.appendChild(bb);
             tbP.appendChild(tr);
           });
         }
@@ -1267,20 +1472,9 @@
       }
 
       const log = s.log || [];
-      const logBox = $('#log');
-      if (log.length < lastLogLen) { logBox.innerHTML = ''; lastLogLen = 0; }
-      if (log.length > lastLogLen) {
-        const near = logBox.scrollHeight - logBox.scrollTop - logBox.clientHeight < 40;
-        if (lastLogLen === 0 && logBox.firstChild && logBox.firstChild.textContent === '就绪。') logBox.innerHTML = '';
-        const frag = document.createDocumentFragment();
-        for (let i = lastLogLen; i < log.length; i++) {
-          const d = document.createElement('div');
-          d.textContent = log[i];
-          frag.appendChild(d);
-        }
-        logBox.appendChild(frag);
-        lastLogLen = log.length;
-        if (near) logBox.scrollTop = logBox.scrollHeight;
+      if (log.length !== allLogs.length || (log.length > 0 && log[log.length - 1] !== allLogs[allLogs.length - 1])) {
+        allLogs = log.slice();
+        renderFilteredLogs();
       }
     } catch (_) {}
   };

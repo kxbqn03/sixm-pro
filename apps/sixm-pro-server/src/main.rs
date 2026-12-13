@@ -54,6 +54,10 @@ fn default_weather_interval_mins() -> u64 {
     15
 }
 
+fn default_auto_save_mins() -> u64 {
+    15
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct ServerUiConfig {
@@ -73,6 +77,11 @@ struct ServerUiConfig {
     weather_interval_mins: u64,
     #[serde(default = "default_weather_pool")]
     weather_pool: Vec<String>,
+    welcome_msg: String,
+    announce_msg: String,
+    announce_interval_mins: u64,
+    #[serde(default = "default_auto_save_mins")]
+    auto_save_mins: u64,
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -126,6 +135,12 @@ struct ServerState {
     weather_interval_mins: u64,
     weather_next_secs: u64,
     weather_pool: Vec<String>,
+    welcome_msg: String,
+    announce_msg: String,
+    announce_interval_mins: u64,
+    auto_save_mins: u64,
+    snapshots_count: usize,
+    control_ok: bool,
     fingerprint: String,
     players: Vec<PlayerRow>,
     bans: Vec<BanRow>,
@@ -175,6 +190,12 @@ impl Default for ServerState {
             weather_interval_mins: 15,
             weather_next_secs: 0,
             weather_pool: default_weather_pool(),
+            welcome_msg: String::new(),
+            announce_msg: String::new(),
+            announce_interval_mins: 0,
+            auto_save_mins: 15,
+            snapshots_count: 0,
+            control_ok: false,
             fingerprint: String::new(),
             players: Vec::new(),
             bans: Vec::new(),
@@ -226,6 +247,12 @@ impl ServerState {
             "weatherIntervalMins": self.weather_interval_mins,
             "weatherNextSecs": self.weather_next_secs,
             "weatherPool": self.weather_pool,
+            "welcomeMsg": self.welcome_msg,
+            "announceMsg": self.announce_msg,
+            "announceIntervalMins": self.announce_interval_mins,
+            "autoSaveMins": self.auto_save_mins,
+            "snapshotsCount": self.snapshots_count,
+            "controlOk": self.control_ok,
             "fingerprint": self.fingerprint,
             "players": self.players,
             "bans": self.bans,
@@ -280,6 +307,9 @@ fn load_ui_cfg() -> ServerUiConfig {
     if c.weather_pool.is_empty() {
         c.weather_pool = default_weather_pool();
     }
+    if !text.contains("auto_save_mins") {
+        c.auto_save_mins = 15;
+    }
     c
 }
 
@@ -299,6 +329,10 @@ fn save_ui_cfg(st: &Arc<Mutex<ServerState>>) {
             world_weather: s.weather_name.clone(),
             weather_interval_mins: s.weather_interval_mins,
             weather_pool: s.weather_pool.clone(),
+            welcome_msg: s.welcome_msg.clone(),
+            announce_msg: s.announce_msg.clone(),
+            announce_interval_mins: s.announce_interval_mins,
+            auto_save_mins: s.auto_save_mins,
         }
     };
     let p = config_path();
@@ -358,6 +392,36 @@ fn detect_server_dir() -> Option<PathBuf> {
         }
     }
     None
+}
+
+fn count_world_snapshots(dir: &Path) -> usize {
+    let snap_dir = dir.join("world-snapshots");
+    let Ok(rd) = fs::read_dir(snap_dir) else {
+        return 0;
+    };
+    rd.flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with("world-") && n.ends_with(".json"))
+        })
+        .count()
+}
+
+fn persist_automation_to_toml(dir: &Path, s: &ServerState) {
+    let toml_path = dir.join("server.toml");
+    if !toml_path.is_file() {
+        return;
+    }
+    let mut doc = ctl::TomlDoc::load(&toml_path);
+    doc.set_top_raw("welcome_msg", &json!(s.welcome_msg).to_string());
+    doc.set_top_raw("announce_msg", &json!(s.announce_msg).to_string());
+    doc.set_top_raw(
+        "announce_interval_mins",
+        &s.announce_interval_mins.min(240).to_string(),
+    );
+    doc.set_top_raw("auto_save_mins", &s.auto_save_mins.min(240).to_string());
+    let _ = doc.save(&toml_path);
 }
 
 fn persist_world_to_toml(dir: &Path, s: &ServerState) {
@@ -425,6 +489,9 @@ fn ensure_server_toml(dir: &Path, st: &Arc<Mutex<ServerState>>) -> Result<(), St
         if doc.get_top_str("weather_mode").is_none() {
             persist_world_to_toml(dir, &s);
         }
+        if doc.get_top_str("auto_save_mins").is_none() {
+            persist_automation_to_toml(dir, &s);
+        }
     }
     Ok(())
 }
@@ -458,6 +525,14 @@ fn sync_toml_into_state(st: &Arc<Mutex<ServerState>>) {
         .get_top_str("weather_interval_mins")
         .and_then(|v| v.parse::<u64>().ok());
     let toml_wpool = doc.get_top_str_list("weather_pool");
+    let toml_welcome = doc.get_top_str("welcome_msg");
+    let toml_announce = doc.get_top_str("announce_msg");
+    let toml_ann_mins = doc
+        .get_top_str("announce_interval_mins")
+        .and_then(|v| v.parse::<u64>().ok());
+    let toml_save_mins = doc
+        .get_top_str("auto_save_mins")
+        .and_then(|v| v.parse::<u64>().ok());
     let lan_ip = lan_beacon::primary_lan_ipv4()
         .map(|ip| ip.to_string())
         .unwrap_or_else(|| "127.0.0.1".into());
@@ -509,7 +584,20 @@ fn sync_toml_into_state(st: &Arc<Mutex<ServerState>>) {
                 s.weather_pool = pool;
             }
         }
+        if let Some(w) = toml_welcome {
+            s.welcome_msg = w;
+        }
+        if let Some(a) = toml_announce {
+            s.announce_msg = a;
+        }
+        if let Some(m) = toml_ann_mins {
+            s.announce_interval_mins = m.min(240);
+        }
+        if let Some(m) = toml_save_mins {
+            s.auto_save_mins = m.min(240);
+        }
     }
+    s.snapshots_count = count_world_snapshots(&dir);
     s.lan_addr = lan_addr;
     for t in &mut s.chml.tunnels {
         t.port_match = t.local_port > 0 && t.local_port == port;
@@ -1028,6 +1116,7 @@ fn spawn_background_loops(st: Arc<Mutex<ServerState>>, handles: Arc<Mutex<Runtim
                     s.has_frpc = s.has_frpc_exe && dp.join("frpc.ini").is_file();
                 }
                 if let Some(ref st_val) = status_res {
+                    s.control_ok = true;
                     s.players_count = st_val.get("players").and_then(Value::as_u64).unwrap_or(0) as usize;
                     s.max_players = st_val.get("max_players").and_then(Value::as_u64).unwrap_or(32) as u32;
                     s.objects_count = st_val.get("objects").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -1086,7 +1175,32 @@ fn spawn_background_loops(st: Arc<Mutex<ServerState>>, handles: Arc<Mutex<Runtim
                         }
                         s.ambient_on = w.get("ambient").and_then(Value::as_bool).unwrap_or(true);
                     }
+                    if let Some(au) = st_val.get("automation") {
+                        s.welcome_msg = au
+                            .get("welcome_msg")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        s.announce_msg = au
+                            .get("announce_msg")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        s.announce_interval_mins = au
+                            .get("announce_interval_mins")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        s.auto_save_mins = au
+                            .get("auto_save_mins")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(15);
+                        s.snapshots_count = au
+                            .get("snapshots_count")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0) as usize;
+                    }
                 } else if !online {
+                    s.control_ok = false;
                     s.players_count = 0;
                     s.players.clear();
                 }
@@ -1849,9 +1963,75 @@ fn handle_cmd(
             }
         }
         "saveWorld" => match run_ctl(st, json!({"cmd": "save"})) {
-            Ok(_) => st.lock().unwrap().msg = "已保存当前世界与玩家状态到 world-state.json".into(),
+            Ok(res) => {
+                let mut s = st.lock().unwrap();
+                if let Some(cnt) = res.get("snapshots_count").and_then(Value::as_u64) {
+                    s.snapshots_count = cnt as usize;
+                }
+                s.msg = "已保存当前世界与玩家状态到 world-state.json（含滚动快照）".into();
+            }
             Err(e) => st.lock().unwrap().msg = e,
         },
+        "setAutomation" => {
+            let v: Value = serde_json::from_str(value).unwrap_or(Value::Null);
+            let (is_running, req) = {
+                let mut s = st.lock().unwrap();
+                if let Some(w) = v.get("welcome_msg").and_then(Value::as_str) {
+                    s.welcome_msg = w.trim().to_string();
+                }
+                if let Some(a) = v.get("announce_msg").and_then(Value::as_str) {
+                    s.announce_msg = a.trim().to_string();
+                }
+                if let Some(m) = v.get("announce_interval_mins").and_then(Value::as_u64) {
+                    s.announce_interval_mins = m.min(240);
+                }
+                if let Some(m) = v.get("auto_save_mins").and_then(Value::as_u64) {
+                    s.auto_save_mins = m.min(240);
+                }
+                persist_automation_to_toml(Path::new(&s.server_dir), &s);
+                let req = json!({
+                    "cmd": "automation",
+                    "welcome_msg": s.welcome_msg,
+                    "announce_msg": s.announce_msg,
+                    "announce_interval_mins": s.announce_interval_mins,
+                    "auto_save_mins": s.auto_save_mins,
+                });
+                (s.running, req)
+            };
+            save_ui_cfg(st);
+            if is_running {
+                match run_ctl(st, req) {
+                    Ok(_) => st.lock().unwrap().msg = "自动化规则（欢迎语/定时公告/自动快照）已热生效并持久化".into(),
+                    Err(e) => st.lock().unwrap().msg = e,
+                }
+            } else {
+                st.lock().unwrap().msg = "自动化规则已写入 server.toml（开服即生效）".into();
+            }
+        }
+        "gatherPlayer" => match run_ctl(st, json!({"cmd": "gather", "who": value})) {
+            Ok(res) => {
+                let target = res.get("target").and_then(Value::as_str).unwrap_or(value);
+                let moved = res.get("moved").and_then(Value::as_u64).unwrap_or(0);
+                st.lock().unwrap().msg = format!("已发起全员安全传送集结至 {target}（共通知 {moved} 人）");
+            }
+            Err(e) => st.lock().unwrap().msg = e,
+        },
+        "clearLogs" => {
+            let mut s = st.lock().unwrap();
+            s.log.clear();
+            s.msg = "已清空日志视图（磁盘日志文件保留）".into();
+        }
+        "openLogFile" => {
+            let log_p = config_path().with_file_name("server-console.log");
+            if log_p.is_file() {
+                let _ = Command::new("explorer.exe")
+                    .arg(format!("/select,{}", log_p.display()))
+                    .spawn();
+            } else if let Some(dir) = log_p.parent() {
+                let _ = fs::create_dir_all(dir);
+                let _ = Command::new("explorer.exe").arg(dir).spawn();
+            }
+        }
         "firewall" => {
             let st2 = Arc::clone(st);
             let port = st.lock().unwrap().port;
@@ -1936,6 +2116,10 @@ fn main() {
     initial.weather_name = cfg.world_weather;
     initial.weather_interval_mins = cfg.weather_interval_mins;
     initial.weather_pool = cfg.weather_pool;
+    initial.welcome_msg = cfg.welcome_msg;
+    initial.announce_msg = cfg.announce_msg;
+    initial.announce_interval_mins = cfg.announce_interval_mins;
+    initial.auto_save_mins = cfg.auto_save_mins;
 
     let brand = sysinfo::read_cpu_brand();
     let (hw, _) = sysinfo::collect_snapshot(&brand, sysinfo::sample_cpu_times());

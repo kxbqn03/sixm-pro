@@ -155,6 +155,16 @@
   .chip-lbl { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .chip-btn:hover { background: rgba(99, 102, 241, 0.18); border-color: rgba(129, 140, 248, 0.45); }
   .chip-tag { padding: 2px 7px; border-radius: 6px; font-size: 10.5px; background: rgba(255,255,255,0.08); color: var(--muted); flex: 0 0 auto; white-space: nowrap; }
+  .chip-tag.ping-ok { color: #6ee7b7; background: rgba(16, 185, 129, 0.16); }
+  .chip-tag.ping-warn { color: #fde68a; background: rgba(245, 158, 11, 0.16); }
+  .chip-tag.ping-bad { color: #fda4af; background: rgba(244, 63, 94, 0.16); }
+  .fav-wrap { display: inline-flex; align-items: stretch; gap: 4px; min-width: 0; }
+  .fav-del {
+    width: 30px; border-radius: 10px; border: 1px solid var(--border);
+    background: rgba(255,255,255,0.04); color: var(--muted); cursor: pointer;
+    display: grid; place-items: center; flex: 0 0 auto; transition: 140ms ease;
+  }
+  .fav-del:hover { background: rgba(244, 63, 94, 0.25); border-color: rgba(251, 113, 133, 0.45); color: #fff; }
 
   .banner { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 16px; border-radius: 14px; border: 1px solid rgba(52, 211, 153, 0.28); background: rgba(16, 185, 129, 0.08); }
   .banner.off { border-color: rgba(251, 191, 36, 0.32); background: rgba(251, 191, 36, 0.08); }
@@ -269,7 +279,7 @@
                 扫描局域网 / 本机
               </button>
             </div>
-            <div class="row">
+            <div class="row" style="margin-bottom:10px">
               <input class="glass-input" id="room" placeholder="例：gz.3.frp.one:35917  或  192.168.x.x:30120 密码" />
               <button class="btn" id="join">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>
@@ -280,6 +290,21 @@
                 一键启动并进房
               </button>
             </div>
+            <div class="row">
+              <input class="glass-input" id="favName" style="flex:0.65;min-width:160px;height:34px;font-size:12px" placeholder="收藏备注名（选填，如 笔记本专线）" />
+              <button class="btn" id="btnAddFav" style="height:34px;font-size:12px">收藏当前房号</button>
+              <button class="btn" id="btnPingRooms" style="height:34px;font-size:12px">一键测速</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head" style="margin-bottom:8px">
+              <div>
+                <div class="card-title">常驻收藏房间</div>
+                <div class="card-sub">点击卡片立即填入地址；配合右上角「一键测速」实时检测穿透节点 RTT 延迟</div>
+              </div>
+            </div>
+            <div class="room-grid" id="favBox"><span class="chip-tag">暂无收藏，填入上方地址后点「收藏当前房号」</span></div>
           </div>
 
           <div class="grid-2">
@@ -469,6 +494,11 @@
   });
 
   $('#room').addEventListener('input', (e) => send('roomSet', e.target.value));
+  $('#btnAddFav').onclick = () => {
+    send('addFavorite', JSON.stringify({ name: $('#favName').value, addr: $('#room').value }));
+    $('#favName').value = '';
+  };
+  $('#btnPingRooms').onclick = () => send('pingRooms');
 
   const setText = (sel, txt) => { const el = $(sel); if (el && el.textContent !== txt) el.textContent = txt; };
   const setDot = (sel, cls) => { const el = $(sel); if (el && el.className !== 'dot ' + cls) el.className = 'dot ' + cls; };
@@ -496,13 +526,35 @@
       b.appendChild(lbl);
       if (item.tag) {
         const tag = document.createElement('span');
-        tag.className = 'chip-tag';
+        tag.className = 'chip-tag' + (item.tagCls ? ' ' + item.tagCls : '');
         tag.textContent = item.tag;
         b.appendChild(tag);
       }
       b.onclick = () => onClick(item);
-      container.appendChild(b);
+      if (item.onRemove) {
+        const wrap = document.createElement('div');
+        wrap.className = 'fav-wrap';
+        b.style.flex = '1';
+        const del = document.createElement('button');
+        del.className = 'fav-del';
+        del.type = 'button';
+        del.title = '移除收藏';
+        del.textContent = '×';
+        del.onclick = () => item.onRemove(item);
+        wrap.appendChild(b);
+        wrap.appendChild(del);
+        container.appendChild(wrap);
+      } else {
+        container.appendChild(b);
+      }
     });
+  }
+
+  function pingTagFor(ms) {
+    if (ms === null || ms === undefined) return ['', ''];
+    if (ms < 65) return [`${ms}ms`, 'ping-ok'];
+    if (ms <= 130) return [`${ms}ms`, 'ping-warn'];
+    return [`${ms}ms`, 'ping-bad'];
   }
 
   window.pull = (s) => {
@@ -532,23 +584,53 @@
         roomEl.value = s.room || '';
       }
 
-      const lanItems = (s.lanRooms || []).map((r) => ({
-        label: `${r.name || 'SixM 房间'} (${r.addr})`,
-        tag: `${r.players}/${r.max_players}${r.locked ? ' · 加密' : ''}`,
-        addr: r.addr,
-      }));
+      const pings = s.roomPings || {};
+      const pingBtn = $('#btnPingRooms');
+      if (pingBtn) {
+        pingBtn.disabled = !!s.pinging;
+        pingBtn.textContent = s.pinging ? '测速中…' : '一键测速';
+      }
+
+      const favItems = (s.favorites || []).map((f) => {
+        const ms = f.ping_ms ?? pings[f.addr];
+        const [pt, pc] = pingTagFor(ms);
+        return {
+          label: f.name && f.name !== f.addr ? `${f.name} (${f.addr})` : f.addr,
+          tag: pt || '收藏',
+          tagCls: pc,
+          addr: f.addr,
+          onRemove: (it) => send('removeFavorite', it.addr),
+        };
+      });
+      renderChipList($('#favBox'), favItems, '暂无收藏，填入上方地址后点「收藏当前房号」', (it) => {
+        $('#room').value = it.addr;
+        send('roomSet', it.addr);
+      });
+
+      const lanItems = (s.lanRooms || []).map((r) => {
+        const [pt, pc] = pingTagFor(pings[r.addr]);
+        return {
+          label: `${r.name || 'SixM 房间'} (${r.addr})`,
+          tag: `${r.players}/${r.max_players}${r.locked ? ' · 密' : ''}${pt ? ' · ' + pt : ''}`,
+          tagCls: pc,
+          addr: r.addr,
+        };
+      });
       renderChipList($('#lanBox'), lanItems, '暂未收到局域网 / EasyTier 广播房间', (it) => {
         $('#room').value = it.addr;
         send('roomSet', it.addr);
       });
 
-      const localItems = (s.locals || []).map((a) => ({ label: `本机 ${a}`, tag: '直连', addr: a }));
+      const localItems = (s.locals || []).map((a) => ({ label: `本机 ${a}`, tag: '直连 · 1ms', tagCls: 'ping-ok', addr: a }));
       renderChipList($('#localBox'), localItems, '本机暂未检测到 sixm-server', (it) => {
         $('#room').value = it.addr;
         send('roomSet', it.addr);
       });
 
-      const histItems = (s.history || []).map((a) => ({ label: a, tag: '历史', addr: a }));
+      const histItems = (s.history || []).map((a) => {
+        const [pt, pc] = pingTagFor(pings[a]);
+        return { label: a, tag: pt || '历史', tagCls: pc, addr: a };
+      });
       renderChipList($('#historyBox'), histItems, '暂无历史连接记录', (it) => {
         $('#room').value = it.addr;
         send('roomSet', it.addr);

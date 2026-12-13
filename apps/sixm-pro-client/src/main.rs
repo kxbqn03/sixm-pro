@@ -13,13 +13,26 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sixm_pro_core::lan_beacon::{self, DiscoveredLanRoom};
 use sixm_pro_core::{firewall, room, sysinfo, updater, window};
+use std::collections::HashMap;
 use std::fs;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 include!(concat!(env!("OUT_DIR"), "/embedded_assets.rs"));
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+struct FavoriteRoom {
+    name: String,
+    addr: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ping_ms: Option<u64>,
+}
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -30,6 +43,7 @@ struct ClientConfig {
     game: String,
     isolate_save: bool,
     history: Vec<String>,
+    favorites: Vec<FavoriteRoom>,
 }
 
 #[derive(Clone)]
@@ -42,6 +56,9 @@ struct ClientState {
     locals: Vec<String>,
     lan_rooms: Vec<DiscoveredLanRoom>,
     history: Vec<String>,
+    favorites: Vec<FavoriteRoom>,
+    room_pings: HashMap<String, u64>,
+    pinging: bool,
     core: bool,
     ver: String,
     builtin: String,
@@ -79,6 +96,9 @@ impl Default for ClientState {
             locals: Vec::new(),
             lan_rooms: Vec::new(),
             history: Vec::new(),
+            favorites: Vec::new(),
+            room_pings: HashMap::new(),
+            pinging: false,
             core: false,
             ver: String::new(),
             builtin: format!("v{APP_VERSION}"),
@@ -119,6 +139,9 @@ impl ClientState {
             "locals": self.locals,
             "lanRooms": self.lan_rooms,
             "history": self.history,
+            "favorites": self.favorites,
+            "roomPings": self.room_pings,
+            "pinging": self.pinging,
             "core": self.core,
             "ver": self.ver,
             "builtin": self.builtin,
@@ -182,6 +205,7 @@ fn save_config(st: &Arc<Mutex<ClientState>>) {
             game: s.game.clone(),
             isolate_save: s.isolate_save,
             history: s.history.clone(),
+            favorites: s.favorites.clone(),
         }
     };
     let p = config_path();
@@ -191,6 +215,89 @@ fn save_config(st: &Arc<Mutex<ClientState>>) {
     if let Ok(text) = serde_json::to_string_pretty(&cfg) {
         let _ = fs::write(p, text);
     }
+}
+
+fn add_favorite_to(list: &mut Vec<FavoriteRoom>, name: &str, raw_addr: &str) -> Result<String, String> {
+    let (addr, _) = room::parse_room_target(raw_addr)?;
+    let label = name.trim();
+    let final_name = if label.is_empty() {
+        addr.clone()
+    } else {
+        label.chars().take(36).collect()
+    };
+    let old_ping = list
+        .iter()
+        .find(|f| f.addr.eq_ignore_ascii_case(&addr))
+        .and_then(|f| f.ping_ms);
+    list.retain(|f| !f.addr.eq_ignore_ascii_case(&addr));
+    list.insert(
+        0,
+        FavoriteRoom {
+            name: final_name,
+            addr: addr.clone(),
+            ping_ms: old_ping,
+        },
+    );
+    list.truncate(24);
+    Ok(addr)
+}
+
+fn remove_favorite_from(list: &mut Vec<FavoriteRoom>, addr: &str) {
+    let target = addr.trim();
+    list.retain(|f| !f.addr.eq_ignore_ascii_case(target));
+}
+
+fn extract_ping_host(raw: &str) -> Option<String> {
+    let (addr, _) = room::parse_room_target(raw).ok()?;
+    let host = if addr.starts_with('[') {
+        addr.trim_start_matches('[').split(']').next()?.to_owned()
+    } else if let Some((h, _)) = addr.rsplit_once(':') {
+        h.to_owned()
+    } else {
+        addr
+    };
+    let h = host.trim().to_string();
+    (!h.is_empty()).then_some(h)
+}
+
+fn parse_ping_output_ms(out: &str) -> Option<u64> {
+    for line in out.lines() {
+        let low = line.to_ascii_lowercase();
+        if low.contains("ttl=") {
+            if let Some(pos) = low.find("<1ms") {
+                let _ = pos;
+                return Some(1);
+            }
+            for pat in ["time=", "time<", "时间=", "时间<"] {
+                if let Some(idx) = low.find(pat) {
+                    let rest = &line[idx + pat.len()..];
+                    let digits: String = rest
+                        .chars()
+                        .take_while(|c| c.is_ascii_digit())
+                        .collect();
+                    if let Ok(ms) = digits.parse::<u64>() {
+                        return Some(ms.max(1));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn measure_host_ms(host: &str) -> Option<u64> {
+    if host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost") {
+        return Some(1);
+    }
+    let out = Command::new("ping")
+        .args(["-n", "1", "-w", "800", host])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+    text.push('\n');
+    text.push_str(&String::from_utf8_lossy(&out.stderr));
+    parse_ping_output_ms(&text)
 }
 
 fn append_log(st: &Arc<Mutex<ClientState>>, line: impl Into<String>) {
@@ -873,6 +980,110 @@ fn handle_cmd(
             }
         }
         "refresh" => refresh(st, lan_cache),
+        "addFavorite" => {
+            let v: Value = serde_json::from_str(value).unwrap_or(Value::Null);
+            let name = v.get("name").and_then(Value::as_str).unwrap_or("");
+            let addr_in = v.get("addr").and_then(Value::as_str).unwrap_or("");
+            let res = {
+                let mut s = st.lock().unwrap();
+                let target_raw = if addr_in.trim().is_empty() {
+                    s.room.clone()
+                } else {
+                    addr_in.to_string()
+                };
+                match add_favorite_to(&mut s.favorites, name, &target_raw) {
+                    Ok(saved) => {
+                        s.msg = format!("已收藏房间 {saved}");
+                        Ok(saved)
+                    }
+                    Err(e) => {
+                        s.msg = e.clone();
+                        Err(e)
+                    }
+                }
+            };
+            if res.is_ok() {
+                save_config(st);
+            }
+        }
+        "removeFavorite" => {
+            {
+                let mut s = st.lock().unwrap();
+                remove_favorite_from(&mut s.favorites, value);
+                s.msg = format!("已移除收藏 {value}");
+            }
+            save_config(st);
+        }
+        "pingRooms" => {
+            let targets: Vec<String> = {
+                let mut s = st.lock().unwrap();
+                if s.pinging {
+                    return;
+                }
+                s.pinging = true;
+                s.msg = "正在并发探测收藏与发现房间延迟…".into();
+                let mut set = Vec::new();
+                for f in &s.favorites {
+                    if !set.contains(&f.addr) {
+                        set.push(f.addr.clone());
+                    }
+                }
+                for r in &s.lan_rooms {
+                    if !set.contains(&r.addr) {
+                        set.push(r.addr.clone());
+                    }
+                }
+                for h in &s.history {
+                    if let Ok((clean, _)) = room::parse_room_target(h) {
+                        if !set.contains(&clean) {
+                            set.push(clean);
+                        }
+                    }
+                }
+                if let Ok((clean, _)) = room::parse_room_target(&s.room) {
+                    if !set.contains(&clean) {
+                        set.push(clean);
+                    }
+                }
+                set
+            };
+            let st2 = Arc::clone(st);
+            std::thread::spawn(move || {
+                let mut results: HashMap<String, u64> = HashMap::new();
+                let mut handles = Vec::new();
+                for addr in targets {
+                    handles.push(std::thread::spawn(move || {
+                        let ms = extract_ping_host(&addr).and_then(|h| measure_host_ms(&h));
+                        (addr, ms)
+                    }));
+                }
+                for h in handles {
+                    if let Ok((addr, Some(ms))) = h.join() {
+                        results.insert(addr, ms);
+                    }
+                }
+                let count = results.len();
+                if let Ok(mut s) = st2.lock() {
+                    for (k, v) in results {
+                        s.room_pings.insert(k, v);
+                    }
+                    {
+                        let ClientState { favorites, room_pings, .. } = &mut *s;
+                        for fav in favorites.iter_mut() {
+                            if let Some(&ms) = room_pings.get(&fav.addr) {
+                                fav.ping_ms = Some(ms);
+                            }
+                        }
+                    }
+                    s.pinging = false;
+                    s.msg = if count > 0 {
+                        format!("测速完成：已更新 {count} 个房间节点延迟")
+                    } else {
+                        "测速完成：暂无响应 ICMP 的外网节点".into()
+                    };
+                }
+            });
+        }
         _ => {}
     }
 }
@@ -889,6 +1100,7 @@ fn main() {
     initial.game = cfg.game;
     initial.isolate_save = cfg.isolate_save;
     initial.history = cfg.history;
+    initial.favorites = cfg.favorites;
     initial.cpu_brand = cpu_brand;
     initial.ram_total_mb = ram_total_mb;
 
@@ -959,5 +1171,29 @@ mod tests {
 
         std::env::remove_var("SIXM_PRO_MODS_ROOT");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn favorites_add_dedup_remove_and_host_parse() {
+        let mut favs = Vec::new();
+        assert_eq!(
+            add_favorite_to(&mut favs, "北京私服", "connect bj.2.frp.one:35917 pass1").unwrap(),
+            "bj.2.frp.one:35917"
+        );
+        assert_eq!(favs.len(), 1);
+        assert_eq!(favs[0].name, "北京私服");
+        assert_eq!(
+            add_favorite_to(&mut favs, "新名字", "bj.2.frp.one:35917").unwrap(),
+            "bj.2.frp.one:35917"
+        );
+        assert_eq!(favs.len(), 1);
+        assert_eq!(favs[0].name, "新名字");
+        remove_favorite_from(&mut favs, "bj.2.frp.one:35917");
+        assert!(favs.is_empty());
+
+        assert_eq!(extract_ping_host("gz.3.frp.one:35917").as_deref(), Some("gz.3.frp.one"));
+        assert_eq!(extract_ping_host("connect 192.168.1.15:30120 pw").as_deref(), Some("192.168.1.15"));
+        assert_eq!(parse_ping_output_ms("Reply from 1.2.3.4: bytes=32 time=27ms TTL=54"), Some(27));
+        assert_eq!(parse_ping_output_ms("来自 1.2.3.4 的回复: 字节=32 时间=18ms TTL=54"), Some(18));
     }
 }
