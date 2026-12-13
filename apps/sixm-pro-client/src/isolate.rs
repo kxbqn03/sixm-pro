@@ -1,5 +1,6 @@
 //! 单机 / 联机存档彻底隔离（`data-online\`）+ 自由模式保障 + SixM 客户端数据/键位/进房写入。
 
+use sixm_pro_core::save_seed;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -120,7 +121,69 @@ pub fn reset_online_save(root: &Path) -> Result<String, String> {
         fs::remove_dir_all(&saves).map_err(|e| format!("清空联机存档失败：{e}"))?;
     }
     fs::create_dir_all(&saves).map_err(|e| format!("重建联机存档目录失败：{e}"))?;
+    let _ = fs::remove_file(online_data_root(root).join(&tid).join("seed-tag.txt"));
     Ok(format!("已清空联机独立存档 data-online\\{tid}\\saves（单机存档完好无损）"))
+}
+
+/// 将本地单机 `data\<tid>\saves` 只读克隆一份到 `data-online\<tid>\saves`（跳过剧情用）。
+pub fn clone_sp_saves_to_online(root: &Path) -> Result<String, String> {
+    let sp = singleplayer_save_dir(root);
+    if !save_seed::saves_dir_has_files(&sp) {
+        return Err("单机 saves 目录暂无可克隆的存档文件".into());
+    }
+    let (bytes, meta) = save_seed::pack_saves_dir_to_bytes(&sp)?;
+    let dst = online_save_dir(root);
+    let count = save_seed::extract_seed_zip_to_saves(&bytes, &dst)?;
+    Ok(format!(
+        "已从单机只读克隆 {count} 个存档文件到联机目录（#{} · 单机存档未动）",
+        meta.tag
+    ))
+}
+
+pub fn seed_online_from_zip(root: &Path, zip_bytes: &[u8]) -> Result<usize, String> {
+    let dst = online_save_dir(root);
+    save_seed::extract_seed_zip_to_saves(zip_bytes, &dst)
+}
+
+pub fn read_player_name() -> String {
+    let p = sixm_data_dir().join("name.txt");
+    fs::read_to_string(p)
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
+pub fn write_player_name(name: &str) -> Result<String, String> {
+    let clean: String = name
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(24)
+        .collect();
+    if clean.is_empty() {
+        return Err("联机昵称不能为空（请输入至少 1 个字符）".into());
+    }
+    let dir = sixm_data_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("建 {} 失败：{e}", dir.display()))?;
+    fs::write(dir.join("name.txt"), &clean).map_err(|e| format!("写入 name.txt 失败：{e}"))?;
+    Ok(clean)
+}
+
+pub fn read_or_derive_player_id(saved: &str) -> String {
+    if let Some(k) = save_seed::sanitize_player_key(saved) {
+        return k;
+    }
+    let id_file = sixm_data_dir().join("identity.key");
+    if let Ok(bytes) = fs::read(&id_file) {
+        if !bytes.is_empty() {
+            let tag = save_seed::seed_tag(&bytes);
+            return format!("p_{}", &tag[..10]);
+        }
+    }
+    let stamp = sixm_pro_core::epoch_millis_stamp();
+    let tag = save_seed::seed_tag(stamp.as_bytes());
+    format!("p_{}", &tag[..10])
 }
 
 /// 若之前单机开启了 `larp_freemode/story.txt`，联机启动前临时备份移走，确保全员处于自由模式（zone 0）。

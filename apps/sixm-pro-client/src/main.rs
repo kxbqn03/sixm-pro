@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sixm_pro_core::easytier::{EasyTierManager, EtStatus, CLIENT_FORWARD_PORT};
 use sixm_pro_core::lan_beacon::{self, DiscoveredLanRoom};
+use sixm_pro_core::save_seed::{self, CLIENT_SEED_FORWARD_PORT, SEED_HTTP_PORT};
 use sixm_pro_core::smart_proxy::{ProxyRouteConfig, ProxyStatus, SmartProxy, DEFAULT_PROXY_LISTEN};
 use sixm_pro_core::{firewall, room, sysinfo, updater, window};
 use std::collections::HashMap;
@@ -48,6 +49,10 @@ struct ClientConfig {
     custom_launcher: String,
     game: String,
     isolate_save: bool,
+    player_name: String,
+    player_id: String,
+    sync_cloud_save: bool,
+    custom_cache_dir: String,
     history: Vec<String>,
     favorites: Vec<FavoriteRoom>,
 }
@@ -95,11 +100,18 @@ struct ClientState {
     et_installing: bool,
     proxy_status: ProxyStatus,
     sibling_hosts: Vec<runner::SiblingHost>,
+    player_name: String,
+    player_id: String,
+    sync_cloud_save: bool,
+    custom_cache_dir: String,
+    online_seed_status: String,
+    cloud_sync_busy: bool,
 }
 
 struct ClientRuntime {
     et: Arc<EasyTierManager>,
     proxy: Mutex<Option<SmartProxy>>,
+    last_seed_bases: Mutex<Vec<String>>,
 }
 
 impl ClientRuntime {
@@ -108,7 +120,18 @@ impl ClientRuntime {
         Self {
             et,
             proxy: Mutex::new(None),
+            last_seed_bases: Mutex::new(Vec::new()),
         }
+    }
+
+    fn set_seed_bases(&self, bases: Vec<String>) {
+        if let Ok(mut g) = self.last_seed_bases.lock() {
+            *g = bases;
+        }
+    }
+
+    fn seed_bases(&self) -> Vec<String> {
+        self.last_seed_bases.lock().map(|g| g.clone()).unwrap_or_default()
     }
 
     fn stop_proxy(&self) {
@@ -169,6 +192,12 @@ impl Default for ClientState {
             et_installing: false,
             proxy_status: ProxyStatus::default(),
             sibling_hosts: Vec::new(),
+            player_name: String::new(),
+            player_id: String::new(),
+            sync_cloud_save: true,
+            custom_cache_dir: String::new(),
+            online_seed_status: "联机存档检测中".into(),
+            cloud_sync_busy: false,
         }
     }
 }
@@ -220,6 +249,12 @@ impl ClientState {
             "etInstalling": self.et_installing,
             "proxyStatus": self.proxy_status,
             "siblingHosts": self.sibling_hosts,
+            "playerName": self.player_name,
+            "playerId": self.player_id,
+            "syncCloudSave": self.sync_cloud_save,
+            "customCacheDir": self.custom_cache_dir,
+            "onlineSeedStatus": self.online_seed_status,
+            "cloudSyncBusy": self.cloud_sync_busy,
         })
     }
 }
@@ -235,16 +270,21 @@ fn load_config() -> ClientConfig {
     let Ok(text) = fs::read_to_string(config_path()) else {
         return ClientConfig {
             isolate_save: true,
+            sync_cloud_save: true,
             ..ClientConfig::default()
         };
     };
     let mut cfg: ClientConfig = serde_json::from_str(&text).unwrap_or(ClientConfig {
         isolate_save: true,
+        sync_cloud_save: true,
         ..ClientConfig::default()
     });
     // 若配置文件是早期的空默认值，默认开启隔离防止误串单机存档。
     if !text.contains("isolate_save") {
         cfg.isolate_save = true;
+    }
+    if !text.contains("sync_cloud_save") {
+        cfg.sync_cloud_save = true;
     }
     cfg
 }
@@ -258,6 +298,10 @@ fn save_config(st: &Arc<Mutex<ClientState>>) {
             custom_launcher: s.custom_launcher.clone(),
             game: s.game.clone(),
             isolate_save: s.isolate_save,
+            player_name: s.player_name.clone(),
+            player_id: s.player_id.clone(),
+            sync_cloud_save: s.sync_cloud_save,
+            custom_cache_dir: s.custom_cache_dir.clone(),
             history: s.history.clone(),
             favorites: s.favorites.clone(),
         }
@@ -385,6 +429,10 @@ fn version_file(root: &Path) -> PathBuf {
     root.join("mods").join("sixm-version.txt")
 }
 
+fn freemode_dll(root: &Path) -> PathBuf {
+    root.join("mods").join("sixm").join("larp_freemode.dll")
+}
+
 fn write_client_files(root: &Path, dll: &[u8], tag: &str) -> Result<(), String> {
     fs::create_dir_all(root.join("mods").join("sixm"))
         .map_err(|e| format!("创建 mods\\sixm 目录失败：{e}"))?;
@@ -392,6 +440,11 @@ fn write_client_files(root: &Path, dll: &[u8], tag: &str) -> Result<(), String> 
         if let Some(bytes) = EMBEDDED_HOST {
             fs::write(host_dll(root), bytes)
                 .map_err(|e| format!("写入 sixm_host.dll 失败：{e}"))?;
+        }
+    }
+    if let Some(bytes) = EMBEDDED_FREEMODE {
+        if !freemode_dll(root).is_file() {
+            let _ = fs::write(freemode_dll(root), bytes);
         }
     }
     fs::write(core_dll(root), dll).map_err(|e| format!("写入 sixm.dll 失败：{e}"))?;
@@ -406,13 +459,33 @@ fn install_embedded(root: &Path) -> Result<String, String> {
     };
     let tag = format!("v{APP_VERSION}");
     write_client_files(root, dll, &tag)?;
-    Ok(format!("已注入内置二开联机核心 {tag}（{}）", sixm_pro_core::human_size(dll.len() as u64)))
+    Ok(format!("已注入内置二开联机核心 {tag}（{} + 自由模式插件）", sixm_pro_core::human_size(dll.len() as u64)))
+}
+
+fn compute_online_seed_status(root: &Path, isolate_save: bool) -> String {
+    if !isolate_save {
+        return "已关闭隔离 · 共用 data\\ 存档".into();
+    }
+    let tid = isolate::detect_title_id(root);
+    let saves = isolate::online_save_dir(root);
+    if !save_seed::saves_dir_has_files(&saves) {
+        return "联机档为空（启动时自动领取开局基准档）".into();
+    }
+    let seed_tag_p = isolate::online_data_root(root).join(&tid).join("seed-tag.txt");
+    let tag = fs::read_to_string(&seed_tag_p)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    match tag {
+        Some(t) => format!("已就绪（#{} · 退出自动云备个人档）", &t[..t.len().min(8)]),
+        None => "已有个人联机档（启动与换装安全保留）".into(),
+    }
 }
 
 fn refresh(st: &Arc<Mutex<ClientState>>, lan_cache: &Arc<Mutex<Vec<DiscoveredLanRoom>>>) {
-    let (root_s, saved_game, isolate_save) = {
+    let (root_s, saved_game, isolate_save, custom_cache) = {
         let s = st.lock().unwrap();
-        (s.root.clone(), s.game.clone(), s.isolate_save)
+        (s.root.clone(), s.game.clone(), s.isolate_save, s.custom_cache_dir.clone())
     };
     let lan_rooms = lan_cache.lock().map(|v| v.clone()).unwrap_or_default();
     if root_s.is_empty() {
@@ -435,7 +508,9 @@ fn refresh(st: &Arc<Mutex<ClientState>>, lan_cache: &Arc<Mutex<Vec<DiscoveredLan
         .unwrap_or_default();
     let running = host.map(runner::is_host_running).unwrap_or(false);
     let cfg = runner::ui_config(&root);
-    let cache_dir = runner::cache_dir_of(&root, &cfg).display().to_string();
+    let cache_dir = runner::cache_dir_with_override(&root, &cfg, &custom_cache)
+        .display()
+        .to_string();
     let online_save_dir = isolate::online_save_dir(&root).display().to_string();
     let sp_save_dir = isolate::singleplayer_save_dir(&root).display().to_string();
     let data_dir = if isolate_save {
@@ -445,6 +520,7 @@ fn refresh(st: &Arc<Mutex<ClientState>>, lan_cache: &Arc<Mutex<Vec<DiscoveredLan
     }
     .display()
     .to_string();
+    let online_seed_status = compute_online_seed_status(&root, isolate_save);
 
     let siblings = runner::scan_sibling_hosts(&root);
     let launcher_source = {
@@ -472,6 +548,7 @@ fn refresh(st: &Arc<Mutex<ClientState>>, lan_cache: &Arc<Mutex<Vec<DiscoveredLan
         s.launcher_source = launcher_source;
         s.sibling_hosts = siblings;
         s.lan_rooms = lan_rooms;
+        s.online_seed_status = online_seed_status;
         if s.cache_dir != cache_dir
             || s.online_save_dir != online_save_dir
             || s.sp_save_dir != sp_save_dir
@@ -529,6 +606,7 @@ fn ensure_embedded_client(st: &Arc<Mutex<ClientState>>, lan_cache: &Arc<Mutex<Ve
     let builtin_tag = format!("v{APP_VERSION}");
     let need_write = !core_dll(&root).is_file()
         || !host_dll(&root).is_file()
+        || (EMBEDDED_FREEMODE.is_some() && !freemode_dll(&root).is_file())
         || updater::is_newer_tag(&builtin_tag, &ver_s);
     if need_write {
         if let Ok(m) = install_embedded(&root) {
@@ -743,6 +821,46 @@ fn client_et_hints(root: &Path) -> Vec<PathBuf> {
     hints
 }
 
+fn extract_host_only(addr: &str) -> Option<String> {
+    let clean = addr.trim();
+    if clean.starts_with('[') {
+        clean.trim_start_matches('[').split(']').next().map(str::to_string)
+    } else if let Some((h, _)) = clean.rsplit_once(':') {
+        (!h.is_empty()).then(|| h.to_string())
+    } else {
+        (!clean.is_empty()).then(|| clean.to_string())
+    }
+}
+
+fn seed_bases_for_spec(spec: &room::RoomSpec) -> Vec<String> {
+    let mut bases = Vec::new();
+    let mut push_unique = |u: String| {
+        if !u.is_empty() && !bases.contains(&u) {
+            bases.push(u);
+        }
+    };
+    if let Some(ref lan) = spec.lan {
+        if let Some(h) = extract_host_only(lan) {
+            push_unique(format!("http://{h}:{SEED_HTTP_PORT}"));
+        }
+    }
+    if spec.et.is_some() {
+        push_unique(format!("http://127.0.0.1:{CLIENT_SEED_FORWARD_PORT}"));
+    }
+    if let Some(ref primary) = spec.primary {
+        let low = primary.to_ascii_lowercase();
+        if !low.contains(".frp.") && !low.contains(".ply.gg") {
+            if let Some(h) = extract_host_only(primary) {
+                push_unique(format!("http://{h}:{SEED_HTTP_PORT}"));
+            }
+        }
+    }
+    if let Some(ref su) = spec.seed_url {
+        push_unique(su.trim_end_matches('/').to_string());
+    }
+    bases
+}
+
 fn prepare_multipath_target(
     raw: &str,
     pw_override: Option<&str>,
@@ -751,6 +869,9 @@ fn prepare_multipath_target(
     listen_bind: &str,
 ) -> Result<(String, Option<String>, String), String> {
     let spec = room::parse_room_spec(raw)?;
+    let bases = seed_bases_for_spec(&spec);
+    rt.set_seed_bases(bases);
+
     let pw = pw_override
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -969,8 +1090,160 @@ fn do_join(st: &Arc<Mutex<ClientState>>, rt: &Arc<ClientRuntime>) -> bool {
     true
 }
 
-fn launch_game(st: &Arc<Mutex<ClientState>>, lan_cache: &Arc<Mutex<Vec<DiscoveredLanRoom>>>) {
-    let (root_s, host_s, game_s, isolate_save, custom_launcher) = {
+fn sync_online_save_before_launch(st: &Arc<Mutex<ClientState>>, rt: &Arc<ClientRuntime>) {
+    let (root_s, isolate_save, sync_cloud, player_id, raw_room) = {
+        let s = st.lock().unwrap();
+        (
+            s.root.clone(),
+            s.isolate_save,
+            s.sync_cloud_save,
+            s.player_id.clone(),
+            s.room.clone(),
+        )
+    };
+    if !isolate_save || root_s.is_empty() {
+        return;
+    }
+    let root = PathBuf::from(&root_s);
+    let online_saves = isolate::online_save_dir(&root);
+    let local_has = save_seed::saves_dir_has_files(&online_saves);
+    let local_mtime = save_seed::newest_save_mtime_secs(&online_saves);
+
+    let mut bases = rt.seed_bases();
+    if bases.is_empty() && !raw_room.trim().is_empty() {
+        if let Ok(spec) = room::parse_room_spec(&raw_room) {
+            bases = seed_bases_for_spec(&spec);
+            if !bases.is_empty() {
+                rt.set_seed_bases(bases.clone());
+            }
+        }
+    }
+
+    if sync_cloud && !bases.is_empty() && !player_id.is_empty() {
+        match save_seed::pull_save_from_candidates(&bases, &player_id) {
+            Ok(pulled) => {
+                if pulled.kind == "player-cloud" {
+                    if !local_has || pulled.updated_secs > local_mtime.saturating_add(5) {
+                        if let Ok(n) = isolate::seed_online_from_zip(&root, &pulled.bytes) {
+                            let msg = format!(
+                                "已从 {} 恢复个人云存档（#{} · {n} 个文件，衣服与进度完整保留）",
+                                pulled.source_base,
+                                &pulled.tag[..pulled.tag.len().min(8)]
+                            );
+                            append_log(st, msg.clone());
+                            if let Ok(mut s) = st.lock() {
+                                s.msg = msg;
+                            }
+                        }
+                    } else {
+                        append_log(st, "本地个人联机存档已是最新，保留当前换装与进度");
+                    }
+                } else if pulled.kind == "room-seed" && !local_has {
+                    if let Ok(n) = isolate::seed_online_from_zip(&root, &pulled.bytes) {
+                        let msg = format!(
+                            "首次入房：已从 {} 领取房间开局基准档（#{} · {n} 个文件，免过剧情）",
+                            pulled.source_base,
+                            &pulled.tag[..pulled.tag.len().min(8)]
+                        );
+                        append_log(st, msg.clone());
+                        if let Ok(mut s) = st.lock() {
+                            s.msg = msg;
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                append_log(st, format!("[云存档] 暂未直连到专服基准源（{e}），将用本地/内置档兜底"));
+            }
+        }
+    }
+
+    // 最终兜底：只要联机档依然为空，优先铺入客户端内置免序章档案，绝不让玩家重过序章。
+    if !save_seed::saves_dir_has_files(&online_saves) {
+        if let Some(bytes) = EMBEDDED_STARTER_SAVE {
+            if let Ok(n) = isolate::seed_online_from_zip(&root, bytes) {
+                let msg = format!("已自动铺入内置免序章开局档（{n} 个文件 · 单机存档未动）");
+                append_log(st, msg.clone());
+                if let Ok(mut s) = st.lock() {
+                    s.msg = msg;
+                }
+            }
+        } else if let Ok(msg) = isolate::clone_sp_saves_to_online(&root) {
+            append_log(st, msg);
+        }
+    }
+}
+
+fn push_cloud_save_async(st: &Arc<Mutex<ClientState>>, rt: &Arc<ClientRuntime>, quiet: bool) {
+    let (root_s, isolate_save, sync_cloud, player_id, player_name, raw_room, busy) = {
+        let mut s = st.lock().unwrap();
+        if s.cloud_sync_busy {
+            return;
+        }
+        s.cloud_sync_busy = true;
+        (
+            s.root.clone(),
+            s.isolate_save,
+            s.sync_cloud_save,
+            s.player_id.clone(),
+            s.player_name.clone(),
+            s.room.clone(),
+            false,
+        )
+    };
+    let _ = busy;
+    let st2 = Arc::clone(st);
+    let rt2 = Arc::clone(rt);
+    std::thread::spawn(move || {
+        let done_msg = if !isolate_save || root_s.is_empty() || !sync_cloud {
+            "云同步未开启或未选中游戏目录".into()
+        } else {
+            let root = PathBuf::from(&root_s);
+            let online_saves = isolate::online_save_dir(&root);
+            let mut bases = rt2.seed_bases();
+            if bases.is_empty() && !raw_room.trim().is_empty() {
+                if let Ok(spec) = room::parse_room_spec(&raw_room) {
+                    bases = seed_bases_for_spec(&spec);
+                }
+            }
+            if bases.is_empty() {
+                "当前未连接含 LAN / P2P 的专服，仅保留本地联机个人存档".into()
+            } else if !save_seed::saves_dir_has_files(&online_saves) {
+                "本地联机存档目录为空，无需上传".into()
+            } else {
+                match save_seed::pack_saves_dir_to_bytes(&online_saves) {
+                    Ok((bytes, meta)) => {
+                        match save_seed::push_player_save_to_candidates(
+                            &bases,
+                            &player_id,
+                            &player_name,
+                            &bytes,
+                        ) {
+                            Ok(dst) => format!(
+                                "个人联机云档已备份至 {}（#{} · {}）",
+                                dst,
+                                &meta.tag[..meta.tag.len().min(8)],
+                                sixm_pro_core::human_size(meta.zip_bytes)
+                            ),
+                            Err(e) => e,
+                        }
+                    }
+                    Err(e) => e,
+                }
+            }
+        };
+        append_log(&st2, format!("[云存档] {done_msg}"));
+        if let Ok(mut s) = st2.lock() {
+            s.cloud_sync_busy = false;
+            if !quiet || done_msg.contains("已备份") {
+                s.msg = done_msg;
+            }
+        }
+    });
+}
+
+fn launch_game(st: &Arc<Mutex<ClientState>>, lan_cache: &Arc<Mutex<Vec<DiscoveredLanRoom>>>, rt: &Arc<ClientRuntime>) {
+    let (root_s, host_s, game_s, isolate_save, custom_launcher, custom_cache) = {
         let s = st.lock().unwrap();
         (
             s.root.clone(),
@@ -978,11 +1251,15 @@ fn launch_game(st: &Arc<Mutex<ClientState>>, lan_cache: &Arc<Mutex<Vec<Discovere
             s.game.clone(),
             s.isolate_save,
             s.custom_launcher.clone(),
+            s.custom_cache_dir.clone(),
         )
     };
     let root = PathBuf::from(&root_s);
     if !root_s.is_empty() && runner::detect_host(&root).is_some() {
-        if !core_dll(&root).is_file() || !host_dll(&root).is_file() {
+        if !core_dll(&root).is_file()
+            || !host_dll(&root).is_file()
+            || (EMBEDDED_FREEMODE.is_some() && !freemode_dll(&root).is_file())
+        {
             if let Err(e) = install_embedded(&root) {
                 if let Ok(mut s) = st.lock() {
                     s.msg = e;
@@ -1000,6 +1277,7 @@ fn launch_game(st: &Arc<Mutex<ClientState>>, lan_cache: &Arc<Mutex<Vec<Discovere
                     return;
                 }
             }
+            sync_online_save_before_launch(st, rt);
             if let Some(note) = isolate::ensure_freemode_for_online() {
                 append_log(st, note);
             }
@@ -1036,13 +1314,15 @@ fn launch_game(st: &Arc<Mutex<ClientState>>, lan_cache: &Arc<Mutex<Vec<Discovere
             cmd.current_dir(&work_dir);
         }
         if !root_s.is_empty() && root.is_dir() {
+            let cfg_c = runner::ui_config(&root);
+            let cache_p = runner::cache_dir_with_override(&root, &cfg_c, &custom_cache);
             let control = isolate::control_file(&root);
             let logs = root.join("logs");
             let _ = fs::create_dir_all(&logs);
             let _ = fs::write(&control, "");
-            let _ = fs::create_dir_all(root.join("cache"));
+            let _ = fs::create_dir_all(&cache_p);
             cmd.env("LARP_CONTROL", &control);
-            cmd.env("LARP_CACHE_DIR", root.join("cache"));
+            cmd.env("LARP_CACHE_DIR", &cache_p);
             if isolate_save {
                 cmd.env("LARP_DATA_DIR", isolate::online_data_root(&root));
             }
@@ -1109,9 +1389,10 @@ fn launch_game(st: &Arc<Mutex<ClientState>>, lan_cache: &Arc<Mutex<Vec<Discovere
     let logs = root.join("logs");
     let _ = fs::create_dir_all(&logs);
     let _ = fs::write(&control, "");
-    let _ = fs::create_dir_all(root.join("cache"));
+    let cache_p = runner::cache_dir_with_override(&root, &cfg, &custom_cache);
+    let _ = fs::create_dir_all(&cache_p);
 
-    for (k, v) in runner::build_launch_env(&root, &cfg, &game_dir, isolate_save) {
+    for (k, v) in runner::build_launch_env_with_cache(&root, &cfg, &game_dir, isolate_save, &custom_cache) {
         cmd.env(k, v);
     }
     cmd.env("LARP_CONTROL", &control);
@@ -1342,7 +1623,12 @@ fn handle_cmd(
         "install" => check_updates(st, lan_cache, true),
         "checkUpdate" => check_updates(st, lan_cache, false),
         "selfUpdate" => start_self_update(st, lan_cache),
-        "launch" => launch_game(st, lan_cache),
+        "launch" => {
+            let st2 = Arc::clone(st);
+            let lan2 = Arc::clone(lan_cache);
+            let rt2 = Arc::clone(rt);
+            std::thread::spawn(move || launch_game(&st2, &lan2, &rt2));
+        }
         "join" => {
             let st2 = Arc::clone(st);
             let rt2 = Arc::clone(rt);
@@ -1351,19 +1637,17 @@ fn handle_cmd(
             });
         }
         "launchJoin" => {
-            let raw_room = st.lock().unwrap().room.clone();
-            let rt_pre = Arc::clone(rt);
-            let st_pre = Arc::clone(st);
-            std::thread::spawn(move || {
-                let resolved_opt = prepare_multipath_target(&raw_room, None, &rt_pre, &st_pre, DEFAULT_PROXY_LISTEN).ok();
-                if let Some((ref addr, None, _)) = resolved_opt {
-                    let _ = isolate::write_pending_join(addr);
-                }
-            });
-            launch_game(st, lan_cache);
             let st2 = Arc::clone(st);
+            let lan2 = Arc::clone(lan_cache);
             let rt2 = Arc::clone(rt);
             std::thread::spawn(move || {
+                let raw_room = st2.lock().unwrap().room.clone();
+                if let Ok((ref addr, None, _)) =
+                    prepare_multipath_target(&raw_room, None, &rt2, &st2, DEFAULT_PROXY_LISTEN)
+                {
+                    let _ = isolate::write_pending_join(addr);
+                }
+                launch_game(&st2, &lan2, &rt2);
                 for _ in 0..160 {
                     std::thread::sleep(std::time::Duration::from_millis(500));
                     runner::invalidate_proc_cache();
@@ -1441,6 +1725,172 @@ fn handle_cmd(
             if let Ok(mut s) = st.lock() {
                 s.msg = msg;
             }
+            refresh(st, lan_cache);
+            scan_paths(st);
+        }
+        "setPlayerName" => match isolate::write_player_name(value) {
+            Ok(clean) => {
+                {
+                    let mut s = st.lock().unwrap();
+                    s.player_name = clean.clone();
+                    s.msg = format!("已保存联机昵称：{clean}（进入游戏房间内即显示该昵称）");
+                }
+                append_log(st, format!("更新联机昵称：{clean}"));
+                save_config(st);
+            }
+            Err(e) => {
+                st.lock().unwrap().msg = e;
+            }
+        },
+        "setPlayerId" => match save_seed::sanitize_player_key(value) {
+            Some(clean) => {
+                {
+                    let mut s = st.lock().unwrap();
+                    s.player_id = clean.clone();
+                    s.msg = format!("已保存玩家云档 ID：{clean}（换电脑填同 ID 即可拉回衣服与进度）");
+                }
+                save_config(st);
+            }
+            None => {
+                st.lock().unwrap().msg = "玩家云档 ID 需为 6~64 位英文字母、数字、下划线或中划线".into();
+            }
+        },
+        "toggleCloudSave" => {
+            let next = {
+                let mut s = st.lock().unwrap();
+                s.sync_cloud_save = !s.sync_cloud_save;
+                s.msg = if s.sync_cloud_save {
+                    "已开启个人云存档同步（首次入房领开局档，退出自动保存个人衣服/资金进度）".into()
+                } else {
+                    "已暂停云同步，仅使用本机 data-online 个人存档".into()
+                };
+                s.sync_cloud_save
+            };
+            save_config(st);
+            append_log(st, format!("个人云存档开关：{}", if next { "开启" } else { "关闭" }));
+        }
+        "cloneSpSave" => {
+            if let Some(h) = runner::any_host_running() {
+                st.lock().unwrap().msg = format!("请先退出 {} 再导入联机存档", h.process());
+                return;
+            }
+            let root = PathBuf::from(&st.lock().unwrap().root);
+            let msg = isolate::clone_sp_saves_to_online(&root).unwrap_or_else(|e| e);
+            append_log(st, msg.clone());
+            st.lock().unwrap().msg = msg;
+            refresh(st, lan_cache);
+            scan_paths(st);
+        }
+        "importOnlineSave" => {
+            if let Some(h) = runner::any_host_running() {
+                st.lock().unwrap().msg = format!("请先退出 {} 再导入联机存档", h.process());
+                return;
+            }
+            let st2 = Arc::clone(st);
+            let lan2 = Arc::clone(lan_cache);
+            std::thread::spawn(move || {
+                let root_s = st2.lock().unwrap().root.clone();
+                if root_s.is_empty() {
+                    st2.lock().unwrap().msg = "请先选择游戏目录".into();
+                    return;
+                }
+                if let Some(zip_p) = rfd::FileDialog::new()
+                    .set_title("选择免序章存档压缩包 (.zip)")
+                    .add_filter("ZIP 压缩包", &["zip"])
+                    .pick_file()
+                {
+                    let msg = match fs::read(&zip_p)
+                        .map_err(|e| format!("读取失败：{e}"))
+                        .and_then(|b| isolate::seed_online_from_zip(Path::new(&root_s), &b))
+                    {
+                        Ok(n) => format!("已导入 {n} 个存档文件到联机目录（单机存档未动）"),
+                        Err(e) => e,
+                    };
+                    append_log(&st2, msg.clone());
+                    st2.lock().unwrap().msg = msg;
+                    refresh(&st2, &lan2);
+                    scan_paths(&st2);
+                }
+            });
+        }
+        "pushCloudSaveNow" => push_cloud_save_async(st, rt, false),
+        "resetToRoomSeed" => {
+            if let Some(h) = runner::any_host_running() {
+                st.lock().unwrap().msg = format!("请先退出 {} 再重置回开局存档", h.process());
+                return;
+            }
+            let st2 = Arc::clone(st);
+            let lan2 = Arc::clone(lan_cache);
+            let rt2 = Arc::clone(rt);
+            std::thread::spawn(move || {
+                let (root_s, raw_room) = {
+                    let s = st2.lock().unwrap();
+                    (s.root.clone(), s.room.clone())
+                };
+                if root_s.is_empty() {
+                    st2.lock().unwrap().msg = "请先选择游戏目录".into();
+                    return;
+                }
+                let root = Path::new(&root_s);
+                let _ = isolate::prepare_online_data(root);
+                let mut bases = rt2.seed_bases();
+                if bases.is_empty() && !raw_room.trim().is_empty() {
+                    if let Ok(spec) = room::parse_room_spec(&raw_room) {
+                        bases = seed_bases_for_spec(&spec);
+                    }
+                }
+                let mut msg = None;
+                if let Ok(pulled) = save_seed::download_room_seed_from_candidates(&bases) {
+                    if let Ok(n) = isolate::seed_online_from_zip(root, &pulled.bytes) {
+                        msg = Some(format!(
+                            "已从 {} 重新领取房间开局基准档（{n} 个文件）",
+                            pulled.source_base
+                        ));
+                    }
+                }
+                if msg.is_none() {
+                    if let Some(bytes) = EMBEDDED_STARTER_SAVE {
+                        if let Ok(n) = isolate::seed_online_from_zip(root, bytes) {
+                            msg = Some(format!("已重置回内置免序章开局档（{n} 个文件）"));
+                        }
+                    }
+                }
+                let final_msg = msg.unwrap_or_else(|| "重置失败：未连接到专服且无内置存档".into());
+                append_log(&st2, final_msg.clone());
+                st2.lock().unwrap().msg = final_msg;
+                refresh(&st2, &lan2);
+                scan_paths(&st2);
+            });
+        }
+        "pickCacheDir" => {
+            let st2 = Arc::clone(st);
+            let lan2 = Arc::clone(lan_cache);
+            std::thread::spawn(move || {
+                if let Some(dir) = rfd::FileDialog::new()
+                    .set_title("选择要共享或独立的管线缓存目录（如 Larp\\cache）")
+                    .pick_folder()
+                {
+                    let path_s = dir.display().to_string();
+                    {
+                        let mut s = st2.lock().unwrap();
+                        s.custom_cache_dir = path_s.clone();
+                        s.msg = format!("已指定管线缓存目录：{path_s}");
+                    }
+                    append_log(&st2, format!("切换管线缓存目录：{path_s}"));
+                    save_config(&st2);
+                    refresh(&st2, &lan2);
+                    scan_paths(&st2);
+                }
+            });
+        }
+        "resetCacheDir" => {
+            {
+                let mut s = st.lock().unwrap();
+                s.custom_cache_dir.clear();
+                s.msg = "已恢复当前游戏层独立 cache\\ 目录".into();
+            }
+            save_config(st);
+            refresh(st, lan_cache);
             scan_paths(st);
         }
         "keysEnd" => match isolate::set_keys("HOME", "F8") {
@@ -1620,6 +2070,15 @@ fn main() {
     initial.custom_launcher = cfg.custom_launcher;
     initial.game = cfg.game;
     initial.isolate_save = cfg.isolate_save;
+    initial.sync_cloud_save = cfg.sync_cloud_save;
+    initial.custom_cache_dir = cfg.custom_cache_dir;
+    initial.player_id = isolate::read_or_derive_player_id(&cfg.player_id);
+    let disk_name = isolate::read_player_name();
+    initial.player_name = if !disk_name.is_empty() {
+        disk_name
+    } else {
+        cfg.player_name
+    };
     initial.history = cfg.history;
     initial.favorites = cfg.favorites;
     initial.cpu_brand = cpu_brand;
@@ -1649,23 +2108,34 @@ fn main() {
     {
         let st_et = Arc::clone(&st);
         let rt_et = Arc::clone(&rt);
-        std::thread::spawn(move || loop {
-            std::thread::sleep(Duration::from_secs(3));
-            let ps = rt_et
-                .proxy
-                .lock()
-                .ok()
-                .and_then(|g| g.as_ref().map(SmartProxy::status))
-                .unwrap_or_default();
-            let es = if rt_et.et.is_running() {
-                Some(rt_et.et.status())
-            } else {
-                None
-            };
-            if let Ok(mut s) = st_et.lock() {
-                s.proxy_status = ps;
-                if let Some(e) = es {
-                    s.et_status = e;
+        std::thread::spawn(move || {
+            let mut was_own_running = false;
+            loop {
+                std::thread::sleep(Duration::from_secs(3));
+                let ps = rt_et
+                    .proxy
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(SmartProxy::status))
+                    .unwrap_or_default();
+                let es = if rt_et.et.is_running() {
+                    Some(rt_et.et.status())
+                } else {
+                    None
+                };
+                let (own_alive_now, should_backup) = {
+                    let mut s = st_et.lock().unwrap();
+                    s.proxy_status = ps;
+                    if let Some(e) = es {
+                        s.et_status = e;
+                    }
+                    let alive = s.own_pid.is_some_and(runner::pid_alive) || runner::any_host_running().is_some();
+                    let exited = was_own_running && !alive && s.isolate_save && s.sync_cloud_save;
+                    (alive, exited)
+                };
+                was_own_running = own_alive_now;
+                if should_backup && !rt_et.seed_bases().is_empty() {
+                    push_cloud_save_async(&st_et, &rt_et, true);
                 }
             }
         });

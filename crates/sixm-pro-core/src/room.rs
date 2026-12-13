@@ -80,6 +80,8 @@ pub struct RoomSpec {
     pub lan: Option<String>,
     pub et: Option<EtSpec>,
     pub password: Option<String>,
+    pub seed: Option<String>,
+    pub seed_url: Option<String>,
 }
 
 impl RoomSpec {
@@ -170,6 +172,8 @@ pub fn parse_room_spec(input: &str) -> Result<RoomSpec, String> {
             lan: None,
             et: Some(et),
             password: None,
+            seed: None,
+            seed_url: None,
         });
     }
 
@@ -183,6 +187,8 @@ pub fn parse_room_spec(input: &str) -> Result<RoomSpec, String> {
             lan: None,
             et: Some(et),
             password,
+            seed: None,
+            seed_url: None,
         });
     }
 
@@ -203,6 +209,8 @@ pub fn parse_room_spec(input: &str) -> Result<RoomSpec, String> {
 
     let mut lan: Option<String> = None;
     let mut et: Option<EtSpec> = None;
+    let mut seed: Option<String> = None;
+    let mut seed_url: Option<String> = None;
     if let Some(q) = query {
         for pair in q.split('&') {
             let Some((k, v)) = pair.split_once('=') else {
@@ -224,6 +232,12 @@ pub fn parse_room_spec(input: &str) -> Result<RoomSpec, String> {
                 if et.is_none() {
                     et = EtSpec::parse_triple(&decoded);
                 }
+            } else if k.eq_ignore_ascii_case("seed") {
+                seed = Some(decoded);
+            } else if k.eq_ignore_ascii_case("seed_url") {
+                if decoded.starts_with("http://") || decoded.starts_with("https://") {
+                    seed_url = Some(decoded);
+                }
             }
         }
     }
@@ -237,6 +251,8 @@ pub fn parse_room_spec(input: &str) -> Result<RoomSpec, String> {
             lan,
             et: Some(parsed_et),
             password,
+            seed,
+            seed_url,
         });
     }
 
@@ -246,6 +262,8 @@ pub fn parse_room_spec(input: &str) -> Result<RoomSpec, String> {
         lan,
         et,
         password,
+        seed,
+        seed_url,
     })
 }
 
@@ -310,9 +328,24 @@ pub fn build_unified_room_link(
     et: Option<&EtSpec>,
     password: Option<&str>,
 ) -> String {
+    build_unified_room_link_with_seed(public_addr, lan_addr, et, password, None, None)
+}
+
+pub fn build_unified_room_link_with_seed(
+    public_addr: Option<&str>,
+    lan_addr: Option<&str>,
+    et: Option<&EtSpec>,
+    password: Option<&str>,
+    seed: Option<&str>,
+    seed_url: Option<&str>,
+) -> String {
     let pub_clean = public_addr.map(str::trim).filter(|s| !s.is_empty());
     let lan_clean = lan_addr.map(str::trim).filter(|s| !s.is_empty());
     let pw_clean = password.map(str::trim).filter(|s| !s.is_empty());
+    let seed_clean = seed.map(str::trim).filter(|s| !s.is_empty());
+    let seed_url_clean = seed_url
+        .map(str::trim)
+        .filter(|s| s.starts_with("http://") || s.starts_with("https://"));
 
     let mut params: Vec<String> = Vec::new();
     let base = if let Some(pub_a) = pub_clean {
@@ -338,6 +371,12 @@ pub fn build_unified_room_link(
     if let Some(pw) = pw_clean {
         params.push(format!("pw={}", percent_encode(pw)));
     }
+    if let Some(sd) = seed_clean {
+        params.push(format!("seed={}", percent_encode(sd)));
+    }
+    if let Some(su) = seed_url_clean {
+        params.push(format!("seed_url={}", percent_encode(su)));
+    }
     if params.is_empty() {
         base
     } else {
@@ -358,10 +397,24 @@ pub fn build_unified_invite_text(
     password: Option<&str>,
     version: &str,
 ) -> String {
+    build_unified_invite_text_with_seed(name, primary_addr, lan_addr, et, password, None, None, version)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_unified_invite_text_with_seed(
+    name: &str,
+    primary_addr: &str,
+    lan_addr: Option<&str>,
+    et: Option<&EtSpec>,
+    password: Option<&str>,
+    seed: Option<&str>,
+    seed_url: Option<&str>,
+    version: &str,
+) -> String {
     let title = if name.trim().is_empty() { "SixM Pro 联机房间" } else { name.trim() };
     let pw = password.map(str::trim).filter(|s| !s.is_empty());
     let pub_opt = (!primary_addr.trim().is_empty()).then_some(primary_addr.trim());
-    let unified = build_unified_room_link(pub_opt, lan_addr, et, pw);
+    let unified = build_unified_room_link_with_seed(pub_opt, lan_addr, et, pw, seed, seed_url);
     let route_desc = match (pub_opt.is_some(), et.is_some(), lan_addr.is_some()) {
         (true, true, _) => "支持 P2P 直连 / 穿透 / 内网自动择优无感热切",
         (false, true, _) => "EasyTier P2P 直连（低延迟免中转）",
@@ -431,5 +484,20 @@ mod tests {
         assert_eq!(link, "sixm://1.2.3.4:9809/?pw=a%20b");
         let txt = build_invite_text("老哥黑车房", "1.2.3.4:9809", Some("666"), "v1.4.0");
         assert!(txt.contains("sixm://join/1.2.3.4:9809?pw=666"));
+    }
+
+    #[test]
+    fn seed_and_seed_url_roundtrip() {
+        let link = build_unified_room_link_with_seed(
+            Some("bj.2.frp.one:35917"),
+            Some("192.168.10.105:30120"),
+            None,
+            None,
+            Some("a1b2c3d4e5f6"),
+            Some("http://bj.2.frp.one:30122"),
+        );
+        let parsed = parse_room_spec(&link).unwrap();
+        assert_eq!(parsed.seed.as_deref(), Some("a1b2c3d4e5f6"));
+        assert_eq!(parsed.seed_url.as_deref(), Some("http://bj.2.frp.one:30122"));
     }
 }

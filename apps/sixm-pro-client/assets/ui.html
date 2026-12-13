@@ -299,10 +299,15 @@
                 一键启动并进房
               </button>
             </div>
-            <div class="row">
+            <div class="row" style="margin-bottom:10px">
               <input class="glass-input" id="favName" style="flex:0.65;min-width:160px;height:34px;font-size:12px" placeholder="收藏备注名（选填，如 笔记本专线）" />
               <button class="btn" id="btnAddFav" style="height:34px;font-size:12px">收藏当前房号</button>
               <button class="btn" id="btnPingRooms" style="height:34px;font-size:12px">一键测速</button>
+            </div>
+            <div class="row" style="padding-top:8px;border-top:1px solid var(--border)">
+              <span class="chip-tag" id="lblPlayerNameStatus" style="height:32px;display:inline-flex;align-items:center">未设置昵称</span>
+              <input class="glass-input" id="inpPlayerName" style="flex:0.55;min-width:160px;height:32px;font-size:12px" maxlength="24" placeholder="输入你的联机昵称（例：老王 / CyberLeek）" />
+              <button class="btn emerald" id="btnSaveName" style="height:32px;font-size:12px">保存昵称</button>
             </div>
           </div>
 
@@ -401,6 +406,33 @@
                 <div class="stat-path" id="spSaveDir">—</div>
               </div>
             </div>
+
+            <div class="row" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border)">
+              <span class="chip-tag" id="lblCacheMode">当前为独立缓存（推荐 VODKA 独立 / LarpNeo 可共享 Larp）</span>
+              <button class="btn" id="btnPickCache" style="height:32px;font-size:12px">指定共享缓存目录</button>
+              <button class="btn" id="btnResetCache" style="height:32px;font-size:12px">恢复独立缓存</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">开局基准存档（免过剧情）&amp; 每人独立云存档</div>
+                <div class="card-sub" id="lblSeedStatus">新人首次入房自动领取开局基准档免过序章；你在房内换的衣服、枪械与资金仅保存在个人云档与 <code>data-online</code>，绝不会被开局档覆盖。</div>
+              </div>
+              <button class="btn" id="btnToggleCloud">云同步：开启</button>
+            </div>
+            <div class="row" style="margin-bottom:10px">
+              <span class="chip-tag">玩家云档 ID</span>
+              <input class="glass-input" id="inpPlayerId" style="flex:0.6;min-width:170px;height:34px;font-size:12px" maxlength="64" placeholder="自动生成唯一 ID（换电脑填同 ID 即可接续）" />
+              <button class="btn" id="btnSavePlayerId" style="height:34px;font-size:12px">保存 ID</button>
+              <button class="btn primary" id="btnPushCloud" style="height:34px;font-size:12px">立即云备个人档</button>
+            </div>
+            <div class="row">
+              <button class="btn emerald" id="btnCloneSp">从单机克隆到联机(免序章)</button>
+              <button class="btn" id="btnImportSave">导入 .zip 存档</button>
+              <button class="btn danger" id="btnResetSeed">重置回房间开局档</button>
+            </div>
           </div>
         </section>
 
@@ -480,7 +512,7 @@
 
     <footer class="footer-bar">
       <div id="msg">准备就绪 · 单机与联机存档已隔离保护</div>
-      <div>SixM Pro Engine · v<span id="lblFootVer">1.4.0</span></div>
+      <div>SixM Pro Engine · v<span id="lblFootVer">1.4.1</span></div>
     </footer>
   </div>
 
@@ -521,7 +553,18 @@
     ['#btnCheckUpd', 'checkUpdate'], ['#btnTopCheckUpd', 'checkUpdate'], ['#btnEtPreinstall', 'etInstall'], ['#btnStopProxy', 'stopProxy'], ['#btnSelfUpd', 'selfUpdate'], ['#btnSelfUpdSettings', 'selfUpdate'],
     ['#keysEnd', 'keysEnd'], ['#keysInsert', 'keysInsert'],
     ['#openMods', 'openMods'], ['#openLog', 'openLog'],
+    ['#btnToggleCloud', 'toggleCloudSave'], ['#btnCloneSp', 'cloneSpSave'],
+    ['#btnImportSave', 'importOnlineSave'], ['#btnPushCloud', 'pushCloudSaveNow'],
+    ['#btnResetSeed', 'resetToRoomSeed'], ['#btnPickCache', 'pickCacheDir'],
+    ['#btnResetCache', 'resetCacheDir'],
   ].forEach(([sel, cmd]) => { const el = $(sel); if (el) el.onclick = () => send(cmd); });
+
+  if ($('#btnSaveName')) {
+    $('#btnSaveName').onclick = () => send('setPlayerName', $('#inpPlayerName').value);
+  }
+  if ($('#btnSavePlayerId')) {
+    $('#btnSavePlayerId').onclick = () => send('setPlayerId', $('#inpPlayerId').value);
+  }
 
   $$('.stat-box').forEach((box) => {
     box.onclick = () => {
@@ -766,6 +809,39 @@
       setText('#cacheDir', s.cacheDir || '—');
       setText('#onlineSaveDir', s.onlineSaveDir || '—');
       setText('#spSaveDir', s.spSaveDir || '—');
+
+      const pname = (s.playerName || '').trim();
+      const pnEl = $('#inpPlayerName');
+      if (pnEl && document.activeElement !== pnEl && pnEl.value !== pname) {
+        pnEl.value = pname;
+      }
+      const pnBadge = $('#lblPlayerNameStatus');
+      if (pnBadge) {
+        if (!pname || pname.toLowerCase() === 'player') {
+          pnBadge.className = 'chip-tag ping-warn';
+          pnBadge.textContent = '请先设昵称';
+        } else {
+          pnBadge.className = 'chip-tag ping-ok';
+          pnBadge.textContent = `游戏内名：${pname}`;
+        }
+      }
+      const pidEl = $('#inpPlayerId');
+      if (pidEl && document.activeElement !== pidEl && pidEl.value !== (s.playerId || '')) {
+        pidEl.value = s.playerId || '';
+      }
+      if ($('#btnToggleCloud')) {
+        setText('#btnToggleCloud', s.syncCloudSave ? '云同步：已开启' : '云同步：已暂停');
+      }
+      if ($('#btnPushCloud')) {
+        $('#btnPushCloud').disabled = !!s.cloudSyncBusy;
+        setText('#btnPushCloud', s.cloudSyncBusy ? '备份中…' : '立即云备个人档');
+      }
+      if (s.onlineSeedStatus) {
+        setText('#lblSeedStatus', s.onlineSeedStatus + ' · 你在房内购买的衣服、武器与资金只写入个人档，绝不会被开局档覆盖。');
+      }
+      const customCache = (s.customCacheDir || '').trim();
+      setText('#lblCacheMode', customCache ? `当前使用共享缓存：${customCache}` : '当前使用本目录独立 cache\\（推荐 VODKA 独立 / LarpNeo 可共享 Larp）');
+      if ($('#btnResetCache')) $('#btnResetCache').disabled = !customCache;
 
       setText('#path', s.root || '未选择');
       setText('#gamePath', s.game || '未找到');

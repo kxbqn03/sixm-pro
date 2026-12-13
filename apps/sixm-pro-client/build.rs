@@ -7,31 +7,33 @@ fn main() {
     let assets = manifest_dir.join("assets");
     let core_dll = assets.join("sixm.dll");
     let host_dll = assets.join("sixm_host.dll");
+    let freemode_dll = assets.join("larp_freemode.dll");
+    let starter_save = assets.join("starter-save.zip");
 
     println!("cargo:rerun-if-changed=assets/sixm.dll");
     println!("cargo:rerun-if-changed=assets/sixm_host.dll");
+    println!("cargo:rerun-if-changed=assets/larp_freemode.dll");
+    println!("cargo:rerun-if-changed=assets/starter-save.zip");
     println!("cargo:rerun-if-changed=assets/ui.html");
-
-    let has_core = core_dll.is_file();
-    let has_host = host_dll.is_file();
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     let mut code = String::new();
-    if has_core {
-        let p = core_dll.display().to_string().replace('\\', "\\\\");
-        code.push_str(&format!(
-            "pub const EMBEDDED_CORE: Option<&'static [u8]> = Some(include_bytes!(\"{p}\"));\n"
-        ));
-    } else {
-        code.push_str("pub const EMBEDDED_CORE: Option<&'static [u8]> = None;\n");
-    }
-    if has_host {
-        let p = host_dll.display().to_string().replace('\\', "\\\\");
-        code.push_str(&format!(
-            "pub const EMBEDDED_HOST: Option<&'static [u8]> = Some(include_bytes!(\"{p}\"));\n"
-        ));
-    } else {
-        code.push_str("pub const EMBEDDED_HOST: Option<&'static [u8]> = None;\n");
+    for (const_name, path) in [
+        ("EMBEDDED_CORE", &core_dll),
+        ("EMBEDDED_HOST", &host_dll),
+        ("EMBEDDED_FREEMODE", &freemode_dll),
+        ("EMBEDDED_STARTER_SAVE", &starter_save),
+    ] {
+        if path.is_file() {
+            let p = path.display().to_string().replace('\\', "\\\\");
+            code.push_str(&format!(
+                "pub const {const_name}: Option<&'static [u8]> = Some(include_bytes!(\"{p}\"));\n"
+            ));
+        } else {
+            code.push_str(&format!(
+                "pub const {const_name}: Option<&'static [u8]> = None;\n"
+            ));
+        }
     }
     fs::write(out_dir.join("embedded_assets.rs"), code).unwrap();
 }

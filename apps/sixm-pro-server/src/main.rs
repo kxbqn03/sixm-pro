@@ -18,6 +18,7 @@ use sixm_pro_core::easytier::{EasyTierManager, EtStatus};
 use sixm_pro_core::lan_beacon::{self, LanBeaconPacket};
 use sixm_pro_core::quic_probe::{self, QuicProbeResult};
 use sixm_pro_core::room::EtSpec;
+use sixm_pro_core::save_seed::{self, PlayerSaveEntry, SeedHttpServer, SEED_FILENAME, SEED_HTTP_PORT};
 use sixm_pro_core::{firewall, room, sysinfo, updater, window};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -26,6 +27,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+include!(concat!(env!("OUT_DIR"), "/embedded_assets.rs"));
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const ABOVE_NORMAL_PRIORITY_CLASS: u32 = 0x0000_8000;
@@ -86,6 +89,7 @@ struct ServerUiConfig {
     announce_interval_mins: u64,
     #[serde(default = "default_auto_save_mins")]
     auto_save_mins: u64,
+    seed_public_url: String,
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -162,6 +166,12 @@ struct ServerState {
     remote_tag: String,
     remote_notes: String,
     remote_self_url: String,
+    seed_public_url: String,
+    seed_tag: String,
+    seed_files: usize,
+    seed_size: u64,
+    seed_http_ok: bool,
+    player_saves: Vec<PlayerSaveEntry>,
     busy: bool,
     msg: String,
     log: Vec<String>,
@@ -227,6 +237,12 @@ impl Default for ServerState {
             remote_tag: String::new(),
             remote_notes: String::new(),
             remote_self_url: String::new(),
+            seed_public_url: String::new(),
+            seed_tag: String::new(),
+            seed_files: 0,
+            seed_size: 0,
+            seed_http_ok: false,
+            player_saves: Vec::new(),
             busy: false,
             msg: "准备就绪".into(),
             log: Vec::new(),
@@ -294,6 +310,12 @@ impl ServerState {
             "remoteTag": self.remote_tag,
             "remoteNotes": self.remote_notes,
             "selfUpdateAvailable": self_upd,
+            "seedPublicUrl": self.seed_public_url,
+            "seedTag": self.seed_tag,
+            "seedFiles": self.seed_files,
+            "seedSize": self.seed_size,
+            "seedHttpOk": self.seed_http_ok,
+            "playerSaves": self.player_saves,
             "busy": self.busy,
             "msg": self.msg,
             "log": self.log,
@@ -369,6 +391,7 @@ fn save_ui_cfg(st: &Arc<Mutex<ServerState>>) {
             announce_msg: s.announce_msg.clone(),
             announce_interval_mins: s.announce_interval_mins,
             auto_save_mins: s.auto_save_mins,
+            seed_public_url: s.seed_public_url.clone(),
         }
     };
     let p = config_path();
@@ -532,6 +555,32 @@ fn ensure_server_toml(dir: &Path, st: &Arc<Mutex<ServerState>>) -> Result<(), St
     Ok(())
 }
 
+fn ensure_default_seed(dir: &Path) {
+    if dir.as_os_str().is_empty() || !dir.is_dir() {
+        return;
+    }
+    let dst = dir.join(SEED_FILENAME);
+    if dst.is_file() {
+        return;
+    }
+    if let Some(bytes) = EMBEDDED_STARTER_SAVE {
+        let _ = save_seed::write_zip_bytes_if_valid(&dst, bytes);
+    }
+}
+
+fn refresh_seed_fields_in_state(s: &mut ServerState, dir: &Path) {
+    if let Some(m) = save_seed::inspect_seed_zip(&dir.join(SEED_FILENAME)) {
+        s.seed_tag = m.tag;
+        s.seed_files = m.files;
+        s.seed_size = m.zip_bytes;
+    } else {
+        s.seed_tag.clear();
+        s.seed_files = 0;
+        s.seed_size = 0;
+    }
+    s.player_saves = save_seed::list_player_saves(dir);
+}
+
 fn sync_toml_into_state(st: &Arc<Mutex<ServerState>>) {
     let dir_s = st.lock().unwrap().server_dir.clone();
     if dir_s.is_empty() {
@@ -637,6 +686,8 @@ fn sync_toml_into_state(st: &Arc<Mutex<ServerState>>) {
     }
     s.snapshots_count = count_world_snapshots(&dir);
     s.lan_addr = lan_addr;
+    ensure_default_seed(&dir);
+    refresh_seed_fields_in_state(&mut s, &dir);
     for t in &mut s.chml.tunnels {
         t.port_match = t.local_port > 0 && t.local_port == port;
     }
@@ -684,20 +735,31 @@ fn refresh_invite_fields(s: &mut ServerState) {
         None
     };
     let pw_opt = (!s.room_password.trim().is_empty()).then_some(s.room_password.trim());
+    let seed_opt = (!s.seed_tag.trim().is_empty()).then_some(s.seed_tag.trim());
+    let seed_url_opt = (!s.seed_public_url.trim().is_empty()).then_some(s.seed_public_url.trim());
     let target = pub_opt.unwrap_or_else(|| lan_opt.unwrap_or("127.0.0.1:30120"));
 
-    s.unified_link = room::build_unified_room_link(pub_opt, lan_opt, et_spec.as_ref(), pw_opt);
+    s.unified_link = room::build_unified_room_link_with_seed(
+        pub_opt,
+        lan_opt,
+        et_spec.as_ref(),
+        pw_opt,
+        seed_opt,
+        seed_url_opt,
+    );
     s.room_link = s.unified_link.clone();
     s.connect_cmd = match pw_opt {
         Some(pw) => format!("connect {target} {pw}"),
         None => format!("connect {target}"),
     };
-    s.invite_text = room::build_unified_invite_text(
+    s.invite_text = room::build_unified_invite_text_with_seed(
         &s.room_name,
         target,
         lan_opt,
         et_spec.as_ref(),
         pw_opt,
+        seed_opt,
+        seed_url_opt,
         &format!("v{APP_VERSION}"),
     );
 }
@@ -1273,6 +1335,9 @@ fn spawn_background_loops(
                     let dp = Path::new(&dir_s);
                     s.has_frpc_exe = dp.join("frpc.exe").is_file();
                     s.has_frpc = s.has_frpc_exe && dp.join("frpc.ini").is_file();
+                    if loop_tick % 5 == 1 {
+                        refresh_seed_fields_in_state(&mut s, dp);
+                    }
                 }
                 if let Some(ref st_val) = status_res {
                     s.control_ok = true;
@@ -1644,15 +1709,20 @@ fn handle_cmd(
     st: &Arc<Mutex<ServerState>>,
     handles: &Arc<Mutex<RuntimeHandles>>,
     et_mgr: &Arc<EasyTierManager>,
+    seed_srv: &Option<Arc<SeedHttpServer>>,
 ) {
     match cmd {
         "pickServerDir" => {
             let st2 = Arc::clone(st);
+            let ss2 = seed_srv.clone();
             std::thread::spawn(move || {
                 if let Some(dir) = rfd::FileDialog::new()
                     .set_title("选择包含 sixm-server.exe 的目录")
                     .pick_folder()
                 {
+                    if let Some(ref srv) = ss2 {
+                        srv.set_server_dir(dir.clone());
+                    }
                     if let Ok(mut s) = st2.lock() {
                         s.server_dir = dir.display().to_string();
                     }
@@ -2437,12 +2507,144 @@ fn handle_cmd(
             let port = st.lock().unwrap().port;
             std::thread::spawn(move || {
                 let msg = match firewall::allow_udp_ports("SixM Pro Server UDP", &[port, 30126]) {
-                    Ok(ok) => ok,
+                    Ok(ok_udp) => match firewall::allow_tcp_ports("SixM Pro Server Save TCP", &[SEED_HTTP_PORT]) {
+                        Ok(_) => format!("{ok_udp} + TCP {SEED_HTTP_PORT}（基准/云存档通道）"),
+                        Err(e) => format!("{ok_udp}（TCP {SEED_HTTP_PORT} 提示：{e}）"),
+                    },
                     Err(e) => e,
                 };
                 append_log(&st2, msg.clone());
                 st2.lock().unwrap().msg = msg;
             });
+        }
+        "importSeedFolder" => {
+            let st2 = Arc::clone(st);
+            std::thread::spawn(move || {
+                let dir_s = st2.lock().unwrap().server_dir.clone();
+                if dir_s.is_empty() {
+                    st2.lock().unwrap().msg = "请先选择专服目录".into();
+                    return;
+                }
+                if let Some(src) = rfd::FileDialog::new()
+                    .set_title("选择已过完序章的存档目录（data / 7952987A / saves 均可）")
+                    .pick_folder()
+                {
+                    let dst = Path::new(&dir_s).join(SEED_FILENAME);
+                    let msg = match save_seed::pack_saves_dir_to_zip(&src, &dst) {
+                        Ok(m) => format!(
+                            "已生成房间开局基准存档（#{} · {} 个文件 · {}）",
+                            m.tag,
+                            m.files,
+                            sixm_pro_core::human_size(m.zip_bytes)
+                        ),
+                        Err(e) => e,
+                    };
+                    {
+                        let mut s = st2.lock().unwrap();
+                        refresh_seed_fields_in_state(&mut s, Path::new(&dir_s));
+                        refresh_invite_fields(&mut s);
+                        s.msg = msg.clone();
+                    }
+                    append_log(&st2, msg);
+                }
+            });
+        }
+        "importSeedZip" => {
+            let st2 = Arc::clone(st);
+            std::thread::spawn(move || {
+                let dir_s = st2.lock().unwrap().server_dir.clone();
+                if dir_s.is_empty() {
+                    st2.lock().unwrap().msg = "请先选择专服目录".into();
+                    return;
+                }
+                if let Some(src_zip) = rfd::FileDialog::new()
+                    .set_title("选择导出的开局存档压缩包 (.zip)")
+                    .add_filter("ZIP 压缩包", &["zip"])
+                    .pick_file()
+                {
+                    let dst = Path::new(&dir_s).join(SEED_FILENAME);
+                    let msg = match save_seed::import_seed_zip(&src_zip, &dst) {
+                        Ok(m) => format!(
+                            "已导入房间基准存档包（#{} · {} 个文件 · {}）",
+                            m.tag,
+                            m.files,
+                            sixm_pro_core::human_size(m.zip_bytes)
+                        ),
+                        Err(e) => e,
+                    };
+                    {
+                        let mut s = st2.lock().unwrap();
+                        refresh_seed_fields_in_state(&mut s, Path::new(&dir_s));
+                        refresh_invite_fields(&mut s);
+                        s.msg = msg.clone();
+                    }
+                    append_log(&st2, msg);
+                }
+            });
+        }
+        "resetSeedDefault" => {
+            let dir_s = st.lock().unwrap().server_dir.clone();
+            if dir_s.is_empty() {
+                st.lock().unwrap().msg = "请先选择专服目录".into();
+                return;
+            }
+            let msg = match EMBEDDED_STARTER_SAVE {
+                Some(bytes) => {
+                    let dst = Path::new(&dir_s).join(SEED_FILENAME);
+                    match save_seed::write_zip_bytes_if_valid(&dst, bytes) {
+                        Ok(m) => format!("已恢复内置免序章基准存档（#{} · {} 个文件）", m.tag, m.files),
+                        Err(e) => e,
+                    }
+                }
+                None => "当前专服未内置默认存档，请使用「导入存档目录」".into(),
+            };
+            {
+                let mut s = st.lock().unwrap();
+                refresh_seed_fields_in_state(&mut s, Path::new(&dir_s));
+                refresh_invite_fields(&mut s);
+                s.msg = msg.clone();
+            }
+            append_log(st, msg);
+        }
+        "clearSeed" => {
+            let dir_s = st.lock().unwrap().server_dir.clone();
+            if !dir_s.is_empty() {
+                let _ = fs::remove_file(Path::new(&dir_s).join(SEED_FILENAME));
+                let mut s = st.lock().unwrap();
+                refresh_seed_fields_in_state(&mut s, Path::new(&dir_s));
+                refresh_invite_fields(&mut s);
+                s.msg = "已清空房间基准存档（仅保留玩家各自云档）".into();
+                append_log(st, s.msg.clone());
+            }
+        }
+        "setSeedUrl" => {
+            let clean = value.trim().to_string();
+            {
+                let mut s = st.lock().unwrap();
+                s.seed_public_url = clean.clone();
+                refresh_invite_fields(&mut s);
+                s.msg = if clean.is_empty() {
+                    "已清空外网存档直连 URL（仅走 LAN / EasyTier P2P 同步）".into()
+                } else {
+                    format!("已更新外网存档下载入口：{clean}")
+                };
+            }
+            save_ui_cfg(st);
+        }
+        "deletePlayerSave" => {
+            let dir_s = st.lock().unwrap().server_dir.clone();
+            if !dir_s.is_empty() {
+                let msg = match save_seed::delete_player_save(Path::new(&dir_s), value.trim()) {
+                    Ok(()) => format!("已清除玩家 {value} 的云存档（该玩家下次进房将重新领取开局基准档）"),
+                    Err(e) => e,
+                };
+                {
+                    let mut s = st.lock().unwrap();
+                    refresh_seed_fields_in_state(&mut s, Path::new(&dir_s));
+                    s.msg = msg.clone();
+                }
+                append_log(st, msg);
+            }
         }
         "exportBundle" => {
             let st2 = Arc::clone(st);
@@ -2523,10 +2725,24 @@ fn main() {
     initial.announce_msg = cfg.announce_msg;
     initial.announce_interval_mins = cfg.announce_interval_mins;
     initial.auto_save_mins = cfg.auto_save_mins;
+    initial.seed_public_url = cfg.seed_public_url;
 
     let brand = sysinfo::read_cpu_brand();
     let (hw, _) = sysinfo::collect_snapshot(&brand, sysinfo::sample_cpu_times());
     initial.hw = Some(hw);
+
+    ensure_default_seed(&dir);
+    let seed_srv = match SeedHttpServer::start(&format!("0.0.0.0:{SEED_HTTP_PORT}"), dir.clone()) {
+        Ok(srv) => {
+            initial.seed_http_ok = true;
+            Some(Arc::new(srv))
+        }
+        Err(e) => {
+            initial.seed_http_ok = false;
+            initial.log.push(format!("[基准存档] {e}"));
+            None
+        }
+    };
 
     let et_dir = if !dir.as_os_str().is_empty() {
         dir.join("easytier")
@@ -2580,10 +2796,12 @@ fn main() {
     let st_cmd = Arc::clone(&st);
     let h_cmd = Arc::clone(&handles);
     let et_cmd = Arc::clone(&et_mgr);
+    let ss_cmd = seed_srv.clone();
     let st_pull = Arc::clone(&st);
     let st_close = Arc::clone(&st);
     let h_close = Arc::clone(&handles);
     let et_close = Arc::clone(&et_mgr);
+    let ss_close = seed_srv.clone();
 
     window::run_frameless_app(
         window::WindowSpec {
@@ -2594,10 +2812,11 @@ fn main() {
             min_width: 940.0,
             min_height: 660.0,
         },
-        move |cmd, val| handle_cmd(cmd, val, &st_cmd, &h_cmd, &et_cmd),
+        move |cmd, val| handle_cmd(cmd, val, &st_cmd, &h_cmd, &et_cmd, &ss_cmd),
         move || st_pull.lock().unwrap().to_json().to_string(),
         move || {
             let _ = &st_close;
+            let _ = &ss_close;
             et_close.stop();
             let mut h = h_close.lock().unwrap();
             stop_child(&mut h.server_child, true);

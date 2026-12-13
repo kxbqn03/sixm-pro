@@ -81,7 +81,7 @@ pub fn export_laptop_pack(server_dir: &Path, current_exe: &Path, out_zip: &Path)
     add_file(&mut zip, "sixm-server.exe", &srv_exe, opts)?;
     count += 1;
 
-    for optional in ["server.toml", "admins.txt", "frpc.exe", "frpc.ini"] {
+    for optional in ["server.toml", "admins.txt", "frpc.exe", "frpc.ini", "room-save-seed.zip"] {
         let p = server_dir.join(optional);
         if p.is_file() {
             add_file(&mut zip, optional, &p, opts)?;

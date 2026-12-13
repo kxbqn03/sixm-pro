@@ -224,6 +224,39 @@ pub fn is_script_launcher(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
 }
 
+fn parse_vodka_launcher_config(root: &Path, cfg: &mut UiCfg) -> bool {
+    let Ok(text) = fs::read_to_string(root.join("launcher-config.json")) else {
+        return false;
+    };
+    let Ok(v) = serde_json::from_str::<Value>(&text) else {
+        return false;
+    };
+    if let Some(launch) = v.get("launch") {
+        if let Some(c) = launch.get("console").and_then(Value::as_str) {
+            cfg.console = if c.eq_ignore_ascii_case("series-s") {
+                "series-s".into()
+            } else {
+                "series-x".into()
+            };
+        }
+        if let Some(skip) = launch.get("skipIntro").and_then(Value::as_bool) {
+            cfg.skip_intro = skip;
+        }
+    }
+    if cfg.custom_cache_dir.trim().is_empty() {
+        if let Some(cd) = v
+            .get("paths")
+            .and_then(|p| p.get("cacheDir"))
+            .and_then(Value::as_str)
+        {
+            if !cd.trim().is_empty() && Path::new(cd.trim()).is_dir() {
+                cfg.custom_cache_dir = cd.trim().to_string();
+            }
+        }
+    }
+    true
+}
+
 pub fn ui_config(root: &Path) -> UiCfg {
     let mut cfg = UiCfg::default();
     for name in [
@@ -262,6 +295,11 @@ pub fn ui_config(root: &Path) -> UiCfg {
         break;
     }
 
+    let has_vodka_cfg = parse_vodka_launcher_config(root, &mut cfg);
+    if cfg.source_label.is_empty() && has_vodka_cfg {
+        cfg.source_label = "launcher-config.json".to_string();
+    }
+
     let has_options = parse_options_ini(root, &mut cfg);
     if cfg.source_label.is_empty() && has_options {
         cfg.source_label = "options.ini".to_string();
@@ -277,6 +315,14 @@ pub fn ui_config(root: &Path) -> UiCfg {
     }
 
     cfg
+}
+
+pub fn cache_dir_with_override(root: &Path, cfg: &UiCfg, override_dir: &str) -> PathBuf {
+    let ov = override_dir.trim();
+    if !ov.is_empty() && Path::new(ov).is_dir() {
+        return PathBuf::from(ov);
+    }
+    cache_dir_of(root, cfg)
 }
 
 pub fn cache_dir_of(root: &Path, cfg: &UiCfg) -> PathBuf {
@@ -295,8 +341,18 @@ pub fn build_launch_env(
     game_dir: &Path,
     isolate_save: bool,
 ) -> Vec<(String, String)> {
+    build_launch_env_with_cache(root, cfg, game_dir, isolate_save, "")
+}
+
+pub fn build_launch_env_with_cache(
+    root: &Path,
+    cfg: &UiCfg,
+    game_dir: &Path,
+    isolate_save: bool,
+    custom_cache_dir: &str,
+) -> Vec<(String, String)> {
     let bin = root.join("bin");
-    let cache = cache_dir_of(root, cfg);
+    let cache = cache_dir_with_override(root, cfg, custom_cache_dir);
     let data_root = if isolate_save {
         isolate::online_data_root(root)
     } else {
@@ -630,6 +686,27 @@ mod tests {
         assert_eq!(data_val, root.join("data-online").to_string_lossy());
         assert!(is_script_launcher(Path::new("C:\\Game\\series-x.cmd")));
         assert!(!is_script_launcher(Path::new("C:\\Game\\LarpCity-Launcher.exe")));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn launcher_config_and_custom_cache_override_work() {
+        let root = std::env::temp_dir().join("sixm_pro_runner_vodka_cache_test");
+        let _ = fs::remove_dir_all(&root);
+        let shared = root.join("shared_cache");
+        fs::create_dir_all(&shared).unwrap();
+        fs::write(
+            root.join("launcher-config.json"),
+            r#"{"launch":{"console":"series-s","skipIntro":true}}"#,
+        )
+        .unwrap();
+        let cfg = ui_config(&root);
+        assert_eq!(cfg.console, "series-s");
+        assert!(cfg.skip_intro);
+        assert_eq!(cfg.source_label, "launcher-config.json");
+        let env = build_launch_env_with_cache(&root, &cfg, &root, true, &shared.display().to_string());
+        let cache_val = env.iter().find(|(k, _)| k == "LARP_CACHE_DIR").map(|(_, v)| v.as_str()).unwrap();
+        assert_eq!(cache_val, shared.display().to_string());
         let _ = fs::remove_dir_all(&root);
     }
 }

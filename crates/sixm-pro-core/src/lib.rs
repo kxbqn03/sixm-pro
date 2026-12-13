@@ -10,6 +10,7 @@ pub mod firewall;
 pub mod lan_beacon;
 pub mod quic_probe;
 pub mod room;
+pub mod save_seed;
 pub mod smart_proxy;
 pub mod sysinfo;
 pub mod updater;

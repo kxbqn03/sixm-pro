@@ -29,6 +29,7 @@ pub const DEFAULT_NODES: &[&str] = &[
 
 pub const HOST_VIRTUAL_IP: &str = "10.126.126.1";
 pub const CLIENT_FORWARD_PORT: u16 = 30125;
+pub const CLIENT_SEED_FORWARD_PORT: u16 = 30127;
 const HOST_LISTEN_PORT: u16 = 11610;
 const JOIN_LISTEN_PORT: u16 = 11611;
 const HOST_RPC_PORTAL: &str = "127.0.0.1:15898";
@@ -265,6 +266,8 @@ impl EasyTierManager {
         );
         args.push("--port-forward".into());
         args.push(format!("udp://127.0.0.1:{CLIENT_FORWARD_PORT}/{HOST_VIRTUAL_IP}:{remote_port}"));
+        args.push("--port-forward".into());
+        args.push(format!("tcp://127.0.0.1:{CLIENT_SEED_FORWARD_PORT}/{HOST_VIRTUAL_IP}:30122"));
         for n in DEFAULT_NODES {
             args.push("-p".into());
             args.push((*n).to_string());

@@ -439,6 +439,7 @@
             <span class="h-chip" id="hcControl"><i></i>控制通道：待连接</span>
             <span class="h-chip clickable" id="hcFrpc" title="点击切换到穿透与开服包页面"><i></i>穿透 frpc：未启动</span>
             <span class="h-chip clickable" id="hcEt" title="点击配置 EasyTier 免驱 P2P"><i></i>P2P 组网：未启动</span>
+            <span class="h-chip clickable" id="hcSeed" title="点击配置开局基准存档与个人云档"><i></i>开局基准档：检测中</span>
             <span class="h-chip" id="hcPort"><i></i>端口校验：待检查</span>
             <span class="h-chip" id="hcSnap"><i></i>滚动快照：—</span>
           </div>
@@ -691,6 +692,32 @@
               <button class="btn primary" id="btnSaveAutomation" style="align-self:flex-end">保存自动化配置</button>
             </div>
           </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">联机开局基准存档 &amp; 每人独立云存档（免过剧情 · 衣服/进度不覆盖）</div>
+                <div class="card-sub" id="lblSeedSummary">基准档检测中…（新人首次进房自动领开局档；老玩家独立存取 <code>player-saves/</code>，个人换装与资金永久保留）</div>
+              </div>
+              <div class="row-nowrap">
+                <button class="btn emerald sm" id="btnImportSeedDir">导入存档目录</button>
+                <button class="btn sm" id="btnImportSeedZip">导入 .zip</button>
+                <button class="btn sm" id="btnResetSeedDefault">恢复内置免序章档</button>
+                <button class="btn sm danger" id="btnClearSeed">清空基准档</button>
+              </div>
+            </div>
+            <div class="row" style="margin-bottom:10px">
+              <div class="field">
+                <label>可选外网存档直连 URL（纯 ChmlFrp 无 P2P 好友可用；留空则自动走局域网 / EasyTier P2P :30122 传输）</label>
+                <input class="glass-input" id="inpSeedUrl" placeholder="例：http://bj.2.frp.one:30122 或留空自动 LAN/P2P" />
+              </div>
+              <button class="btn sm" id="btnSaveSeedUrl" style="align-self:flex-end">保存直连入口</button>
+            </div>
+            <table class="table">
+              <thead><tr><th>玩家昵称</th><th>玩家云档 ID</th><th>档案指纹与体积</th><th>更新时间</th><th>操作</th></tr></thead>
+              <tbody id="tbPlayerSaves"><tr><td colspan="5" style="color:var(--muted)">暂无玩家个人云存档（好友在客户端设置昵称并游玩退出后自动上传至此）</td></tr></tbody>
+            </table>
+          </div>
         </section>
 
         <!-- 页面 4: ChmlFrp 穿透与开服包 -->
@@ -898,7 +925,7 @@
 
     <footer class="footer-bar">
       <div id="msg">准备就绪</div>
-      <div>SixM Pro Server · v<span id="lblFootVer">1.4.0</span></div>
+      <div>SixM Pro Server · v<span id="lblFootVer">1.4.1</span></div>
     </footer>
   </div>
 
@@ -1101,6 +1128,17 @@
       if (tBtn) tBtn.click();
     };
   }
+  if ($('#hcSeed')) {
+    $('#hcSeed').onclick = () => {
+      const tBtn = document.querySelector('.nav-btn[data-tab="world"]');
+      if (tBtn) tBtn.click();
+    };
+  }
+  if ($('#btnImportSeedDir')) $('#btnImportSeedDir').onclick = () => send('importSeedFolder');
+  if ($('#btnImportSeedZip')) $('#btnImportSeedZip').onclick = () => send('importSeedZip');
+  if ($('#btnResetSeedDefault')) $('#btnResetSeedDefault').onclick = () => send('resetSeedDefault');
+  if ($('#btnClearSeed')) $('#btnClearSeed').onclick = () => send('clearSeed');
+  if ($('#btnSaveSeedUrl')) $('#btnSaveSeedUrl').onclick = () => send('setSeedUrl', $('#inpSeedUrl').value.trim());
   $('#btnSaveWorld').onclick = () => send('saveWorld');
   $('#btnPolice').onclick = () => send('togglePolice');
   $('#btnExport').onclick = () => send('exportBundle');
@@ -1536,6 +1574,46 @@
       setHealth('#hcPort', chml.port_mismatch_hint ? 'bad' : 'ok', chml.port_mismatch_hint ? '端口校验：不匹配' : '端口校验：一致');
       setHealth('#hcSnap', autoSaveMins > 0 ? 'ok' : 'warn', autoSaveMins > 0 ? `滚动快照：${snapCnt}/5 (${autoSaveMins}m)` : '滚动快照：已关闭');
       setText('#lblSnapCount', `已存 ${snapCnt}/5 份`);
+
+      const seedReady = !!s.seedTag;
+      const psList = s.playerSaves || [];
+      setHealth(
+        '#hcSeed',
+        seedReady ? (s.seedHttpOk ? 'ok' : 'warn') : 'warn',
+        seedReady ? `开局基准档：#${s.seedTag.slice(0, 6)} · ${psList.length}人云档` : '开局基准档：未设置'
+      );
+      seedOnce('#inpSeedUrl', s.seedPublicUrl || '');
+      const kbStr = (b) => b >= 1048576 ? (b / 1048576).toFixed(2) + ' MB' : b >= 1024 ? Math.round(b / 1024) + ' KB' : b + ' B';
+      setText(
+        '#lblSeedSummary',
+        seedReady
+          ? `当前开局基准档 #${s.seedTag} · ${s.seedFiles || 0} 个文件 (${kbStr(s.seedSize || 0)}) · ${s.seedHttpOk ? 'HTTP :30122 在线' : 'HTTP 未就绪'} · 已存 ${psList.length} 位玩家独立云档`
+          : '尚未放置房间开局基准存档（可点右侧「恢复内置免序章档」或导入自定义存档；老玩家个人云档不受影响）'
+      );
+      const tbPs = $('#tbPlayerSaves');
+      if (tbPs) {
+        const psKey = JSON.stringify(psList);
+        if (tbPs.dataset.key !== psKey) {
+          tbPs.dataset.key = psKey;
+          tbPs.innerHTML = '';
+          if (!psList.length) {
+            tbPs.innerHTML = '<tr><td colspan="5" style="color:var(--muted)">暂无玩家个人云存档（好友在客户端设置昵称并游玩退出后自动上传至此）</td></tr>';
+          } else {
+            psList.forEach((ps) => {
+              const tr = document.createElement('tr');
+              const ts = ps.updated_secs ? new Date(ps.updated_secs * 1000).toLocaleString('zh-CN', { hour12: false }) : '—';
+              tr.innerHTML = `<td></td><td><code>${ps.key}</code></td><td>#${(ps.tag || '').slice(0, 8)} · ${ps.files || 0} 项 (${kbStr(ps.size || 0)})</td><td>${ts}</td><td></td>`;
+              tr.firstElementChild.textContent = ps.name || ps.key;
+              const delBtn = document.createElement('button');
+              delBtn.className = 'btn sm danger';
+              delBtn.textContent = '清除';
+              delBtn.onclick = () => send('deletePlayerSave', ps.key);
+              tr.lastElementChild.appendChild(delBtn);
+              tbPs.appendChild(tr);
+            });
+          }
+        }
+      }
 
       if (s.lanProbe) {
         const lp = s.lanProbe;
