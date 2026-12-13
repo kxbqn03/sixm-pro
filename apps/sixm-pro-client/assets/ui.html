@@ -27,14 +27,15 @@
   * { box-sizing: border-box; user-select: none; }
   html, body { height: 100%; margin: 0; overflow: hidden; background: var(--bg); color: var(--text); font: 13.5px/1.5 "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif; }
 
-  /* 动态液态环境光 */
-  .aurora { position: fixed; inset: 0; pointer-events: none; overflow: hidden; z-index: 0; }
-  .blob { position: absolute; border-radius: 999px; filter: blur(90px); opacity: 0.38; will-change: transform; animation: drift 18s ease-in-out infinite alternate; }
-  .blob.a { width: 520px; height: 420px; left: -120px; top: -110px; background: radial-gradient(circle, #4f46e5, transparent 70%); }
-  .blob.b { width: 480px; height: 420px; right: -100px; top: 80px; background: radial-gradient(circle, #7c3aed, transparent 70%); animation-delay: -6s; }
-  .blob.c { width: 560px; height: 340px; left: 32%; bottom: -140px; background: radial-gradient(circle, #0ea5e9, transparent 72%); opacity: 0.22; animation-delay: -11s; }
-  @keyframes drift { 0% { transform: translate(0, 0) scale(1); } 100% { transform: translate(28px, -18px) scale(1.06); } }
-  @media (prefers-reduced-motion: reduce) { .blob { animation: none; } }
+  /* 静态极光渐变网格（无持续 blur 重绘，防止混合显卡双屏/核显闪烁） */
+  .aurora {
+    position: fixed; inset: 0; pointer-events: none; overflow: hidden; z-index: 0;
+    background:
+      radial-gradient(680px 520px at 8% 6%, rgba(79, 70, 229, 0.24), transparent 70%),
+      radial-gradient(620px 480px at 92% 24%, rgba(124, 58, 237, 0.20), transparent 72%),
+      radial-gradient(680px 440px at 46% 96%, rgba(14, 165, 233, 0.16), transparent 72%);
+  }
+  .blob { display: none; }
 
   /* 8 方向无边框拖拽缩放热区 */
   .rz { position: fixed; z-index: 999; }
@@ -47,7 +48,7 @@
   .rz.sw { bottom: 0; left: 0; width: 10px; height: 10px; cursor: nesw-resize; }
   .rz.se { bottom: 0; right: 0; width: 10px; height: 10px; cursor: nwse-resize; }
 
-  .shell { position: relative; z-index: 1; height: 100%; display: flex; flex-direction: column; border: 1px solid var(--border); background: rgba(7, 8, 15, 0.42); backdrop-filter: blur(26px) saturate(150%); }
+  .shell { position: relative; z-index: 1; height: 100%; display: flex; flex-direction: column; border: 1px solid var(--border); background: rgba(7, 8, 15, 0.34); }
 
   /* 顶部栏 */
   .titlebar { height: 54px; flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; padding: 0 14px 0 18px; border-bottom: 1px solid var(--border); background: rgba(12, 15, 26, 0.52); }
@@ -90,10 +91,9 @@
   .page.active { display: flex; animation: fadeIn 200ms var(--ease); }
   @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
 
-  /* 液态毛玻璃卡片 */
+  /* 液态毛玻璃卡片（高通透微光边框 + 静态玻璃渐变） */
   .card {
-    background: linear-gradient(160deg, rgba(28, 33, 56, 0.56), rgba(16, 19, 32, 0.68));
-    backdrop-filter: blur(22px) saturate(160%);
+    background: linear-gradient(160deg, rgba(24, 30, 52, 0.84), rgba(13, 16, 29, 0.90));
     border: 1px solid var(--border);
     border-radius: 16px;
     padding: 16px 18px;

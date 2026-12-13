@@ -6,12 +6,16 @@
 //! - 同时保留 `EventLoopProxy<WindowAction>` 响应标题栏拖动、8 方向缩放、最小化、最大化与安全退出。
 
 use serde_json::Value;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::Mutex;
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::window::{ResizeDirection, WindowBuilder};
 use wry::{WebContext, WebViewBuilder};
+#[cfg(windows)]
+use wry::WebViewBuilderExtWindows;
 
 #[derive(Clone, Copy, Debug)]
 pub enum WindowAction {
@@ -102,45 +106,60 @@ where
         .build(&event_loop)
         .expect("window");
 
-    // 显式使用程序所在目录旁的独立 WebView2 数据目录或 %LOCALAPPDATA% 默认，防止权限问题。
-    let mut web_ctx = WebContext::new(None);
+    // 显式使用 %LOCALAPPDATA%\SixM-Pro\WebView2 作为独立数据目录，避免多线程或权限冲突。
+    let udf_dir: Option<PathBuf> = std::env::var_os("LOCALAPPDATA").map(|p| {
+        let dir = PathBuf::from(p).join("SixM-Pro").join("WebView2");
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    });
+    let mut web_ctx = WebContext::new(udf_dir);
     let wv_ptr: &'static AtomicPtr<wry::WebView> =
         Box::leak(Box::new(AtomicPtr::new(std::ptr::null_mut())));
+    let last_json: &'static Mutex<String> = Box::leak(Box::new(Mutex::new(String::new())));
 
-    let push = move || {
+    let push = move |force: bool| {
         let ptr = wv_ptr.load(Ordering::Acquire);
         if ptr.is_null() {
             return;
         }
         let json = pull_json();
+        if let Ok(mut prev) = last_json.lock() {
+            if !force && *prev == json {
+                return;
+            }
+            *prev = json.clone();
+        }
         let js = format!("try{{window.pull({json});}}catch(e){{}}");
         let wv = unsafe { &*ptr };
         let _ = wv.evaluate_script(&js);
     };
 
     let ipc_proxy = proxy.clone();
-    let mut webview = Box::new(
-        WebViewBuilder::new_with_web_context(&mut web_ctx)
-            .with_background_color((7, 8, 15, 255))
-            .with_html(spec.html)
-            .with_ipc_handler(move |req| {
-                let body = req.body().to_string();
-                let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
-                let cmd = v.get("cmd").and_then(|c| c.as_str()).unwrap_or("");
-                let value = v.get("value").and_then(|c| c.as_str()).unwrap_or("");
-                if handle_window_ipc(cmd, value, &ipc_proxy) {
-                    return;
-                }
-                if cmd == "poll" {
-                    push();
-                    return;
-                }
-                on_command(cmd, value);
-                push();
-            })
-            .build(&window)
-            .expect("webview"),
-    );
+    let mut builder = WebViewBuilder::new_with_web_context(&mut web_ctx)
+        .with_background_color((7, 8, 15, 255))
+        .with_html(spec.html)
+        .with_ipc_handler(move |req| {
+            let body = req.body().to_string();
+            let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            let cmd = v.get("cmd").and_then(|c| c.as_str()).unwrap_or("");
+            let value = v.get("value").and_then(|c| c.as_str()).unwrap_or("");
+            if handle_window_ipc(cmd, value, &ipc_proxy) {
+                return;
+            }
+            if cmd == "poll" {
+                push(false);
+                return;
+            }
+            on_command(cmd, value);
+            push(true);
+        });
+    #[cfg(windows)]
+    {
+        if std::env::var_os("SIXM_PRO_GPU").as_deref() != Some(std::ffi::OsStr::new("1")) {
+            builder = builder.with_additional_browser_args("--disable-gpu-compositing");
+        }
+    }
+    let mut webview = Box::new(builder.build(&window).expect("webview"));
     wv_ptr.store(&mut *webview as *mut wry::WebView, Ordering::Release);
 
     event_loop.run(move |event, _, control_flow| {
