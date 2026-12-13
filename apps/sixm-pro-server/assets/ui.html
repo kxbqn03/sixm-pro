@@ -9,7 +9,7 @@
     --bg: #07080f;
     --glass: rgba(20, 25, 42, 0.56);
     --border: rgba(255, 255, 255, 0.09);
-    --border-hi: rgba(255, 255, 255, 0.17);
+    --border-hi: rgba(255, 255, 255, 0.18);
     --shine: rgba(255, 255, 255, 0.13);
     --text: #eef1fa;
     --muted: #98a2bd;
@@ -48,11 +48,11 @@
   .titlebar { height: 54px; flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; padding: 0 14px 0 18px; border-bottom: 1px solid var(--border); background: rgba(12, 15, 26, 0.56); }
   .brand { display: flex; align-items: center; gap: 11px; }
   .logo { width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center; background: linear-gradient(135deg, #0ea5e9, #6366f1); box-shadow: 0 6px 18px var(--accent-glow), inset 0 1px 0 rgba(255,255,255,0.35); }
-  .brand-txt h1 { margin: 0; font-size: 14.5px; font-weight: 700; }
-  .brand-txt span { display: block; font-size: 11px; color: var(--muted); }
+  .brand-txt h1 { margin: 0; font-size: 14.5px; font-weight: 700; white-space: nowrap; }
+  .brand-txt span { display: block; font-size: 11px; color: var(--muted); white-space: nowrap; }
 
   .top-right { display: flex; align-items: center; gap: 8px; }
-  .pill { display: inline-flex; align-items: center; gap: 7px; padding: 5px 12px; border-radius: 999px; background: rgba(255,255,255,0.05); border: 1px solid var(--border); font-size: 12px; color: var(--muted); }
+  .pill { display: inline-flex; align-items: center; gap: 7px; padding: 5px 12px; border-radius: 999px; background: rgba(255,255,255,0.05); border: 1px solid var(--border); font-size: 12px; color: var(--muted); white-space: nowrap; }
   .pill b { color: var(--text); font-weight: 600; }
   .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
   .dot.ok { background: var(--ok); box-shadow: 0 0 8px rgba(52, 211, 153, 0.55); }
@@ -64,9 +64,9 @@
   .win-btn.close:hover { background: rgba(244, 63, 94, 0.25); color: #fff; border-color: rgba(244, 63, 94, 0.4); }
 
   .main { flex: 1; min-height: 0; display: flex; }
-  .sidebar { width: 214px; flex: 0 0 auto; padding: 14px 12px; border-right: 1px solid var(--border); background: rgba(10, 12, 22, 0.44); display: flex; flex-direction: column; justify-content: space-between; }
+  .sidebar { width: 204px; flex: 0 0 auto; padding: 14px 12px; border-right: 1px solid var(--border); background: rgba(10, 12, 22, 0.44); display: flex; flex-direction: column; justify-content: space-between; }
   .nav-list { display: flex; flex-direction: column; gap: 6px; }
-  .nav-btn { width: 100%; display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px; border: 1px solid transparent; background: transparent; color: var(--muted); font: 13px/1 inherit; font-weight: 500; text-align: left; cursor: pointer; transition: 180ms var(--ease); }
+  .nav-btn { width: 100%; display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px; border: 1px solid transparent; background: transparent; color: var(--muted); font: 13px/1 inherit; font-weight: 500; text-align: left; cursor: pointer; transition: 180ms var(--ease); white-space: nowrap; }
   .nav-btn:hover { background: rgba(255,255,255,0.05); color: var(--text); }
   .nav-btn.active { background: linear-gradient(135deg, rgba(14,165,233,0.2), rgba(99,102,241,0.18)); border-color: rgba(99, 102, 241, 0.36); color: #fff; box-shadow: inset 0 1px 0 rgba(255,255,255,0.14); }
   .nav-btn svg { width: 16px; height: 16px; flex: 0 0 auto; }
@@ -74,42 +74,49 @@
   .mini-card { padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,0.035); border: 1px solid var(--border); font-size: 11.5px; color: var(--muted); }
   .mini-card b { display: block; color: var(--text); font-size: 12px; margin-bottom: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-  .content { flex: 1; min-width: 0; overflow-y: auto; padding: 18px 20px; display: flex; flex-direction: column; gap: 14px; }
+  .content { flex: 1; min-width: 0; overflow-y: auto; padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
   .content::-webkit-scrollbar { width: 6px; }
   .content::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.12); border-radius: 99px; }
 
-  .page { display: none; flex-direction: column; gap: 14px; }
+  .page { display: none; flex-direction: column; gap: 12px; }
   .page.active { display: flex; animation: fadeIn 200ms var(--ease); }
   @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
 
-  .card { background: linear-gradient(160deg, rgba(28, 33, 56, 0.56), rgba(16, 19, 32, 0.68)); backdrop-filter: blur(22px) saturate(160%); border: 1px solid var(--border); border-radius: 16px; padding: 16px 18px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.32), inset 0 1px 0 var(--shine); }
-  .card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 12px; }
+  .card { background: linear-gradient(160deg, rgba(28, 33, 56, 0.56), rgba(16, 19, 32, 0.68)); backdrop-filter: blur(22px) saturate(160%); border: 1px solid var(--border); border-radius: 16px; padding: 15px 17px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.32), inset 0 1px 0 var(--shine); }
+  .card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; margin-bottom: 11px; }
   .card-head > .row { flex-wrap: nowrap; flex: 0 0 auto; }
-  .card-title { font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+  .card-title { font-size: 14.5px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
   .card-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
 
-  .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 11px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
   .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .grid-tunnel { display: grid; grid-template-columns: minmax(0, 1.48fr) minmax(0, 1fr); gap: 12px; align-items: start; }
 
-  .kpi { background: rgba(8, 10, 18, 0.54); border: 1px solid var(--border); border-radius: 14px; padding: 13px 14px; }
-  .kpi-lbl { font-size: 11.5px; color: var(--muted); }
-  .kpi-num { font: 700 20px/1.3 Consolas, monospace; margin-top: 4px; color: var(--text); }
-  .kpi-sub { font-size: 11px; color: var(--faint); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .kpi { background: rgba(8, 10, 18, 0.54); border: 1px solid var(--border); border-radius: 13px; padding: 11px 13px; }
+  .kpi-lbl { font-size: 11px; color: var(--muted); }
+  .kpi-num { font: 700 18px/1.3 Consolas, monospace; margin-top: 3px; color: var(--text); }
+  .kpi-num.ok { color: var(--ok); }
+  .kpi-num.warn { color: var(--warn); }
+  .kpi-num.bad { color: var(--bad); }
+  .kpi-sub { font-size: 11px; color: var(--faint); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-  .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-  .field { display: flex; flex-direction: column; gap: 5px; flex: 1; min-width: 170px; }
-  .field label { font-size: 11.5px; color: var(--muted); }
+  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .row-nowrap { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; }
+  .field { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 120px; }
+  .field label { font-size: 11px; color: var(--muted); }
 
-  input.glass-input, select.glass-input {
-    height: 38px; padding: 0 12px; border-radius: 10px; background: rgba(8, 10, 18, 0.72);
-    border: 1px solid var(--border); color: var(--text); font: 13px/1 Consolas, "Microsoft YaHei UI", monospace; outline: none; user-select: text;
+  input.glass-input, select.glass-input, textarea.glass-input {
+    height: 36px; padding: 0 11px; border-radius: 10px; background: rgba(8, 10, 18, 0.72);
+    border: 1px solid var(--border); color: var(--text); font: 12.5px/1.2 Consolas, "Microsoft YaHei UI", monospace; outline: none; user-select: text; width: 100%;
   }
-  input.glass-input:focus, select.glass-input:focus { border-color: rgba(129, 140, 248, 0.7); box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.18); }
+  textarea.glass-input { height: auto; padding: 10px 12px; line-height: 1.5; resize: vertical; }
+  input.glass-input:focus, select.glass-input:focus, textarea.glass-input:focus { border-color: rgba(129, 140, 248, 0.7); box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.18); }
 
   button.btn {
-    height: 38px; padding: 0 15px; border-radius: 11px; border: 1px solid var(--border);
-    background: rgba(255, 255, 255, 0.06); color: var(--text); font: 13px/1 inherit; font-weight: 500;
-    display: inline-flex; align-items: center; gap: 7px; cursor: pointer; transition: 160ms var(--ease);
+    height: 36px; padding: 0 13px; border-radius: 10px; border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.06); color: var(--text); font: 12.5px/1 inherit; font-weight: 500;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px; cursor: pointer; transition: 160ms var(--ease);
     white-space: nowrap; flex: 0 0 auto;
   }
   button.btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); border-color: var(--border-hi); }
@@ -117,16 +124,119 @@
   button.btn:disabled { opacity: 0.45; cursor: not-allowed; }
   button.btn.primary { background: linear-gradient(135deg, #6366f1, #0ea5e9); border-color: rgba(165, 180, 252, 0.45); color: #fff; font-weight: 600; box-shadow: 0 6px 20px rgba(99, 102, 241, 0.34), inset 0 1px 0 rgba(255,255,255,0.28); }
   button.btn.emerald { background: rgba(16, 185, 129, 0.18); border-color: rgba(52, 211, 153, 0.38); color: #6ee7b7; }
+  button.btn.amber { background: rgba(245, 158, 11, 0.18); border-color: rgba(251, 191, 36, 0.42); color: #fde68a; }
   button.btn.danger { background: rgba(244, 63, 94, 0.16); border-color: rgba(251, 113, 133, 0.35); color: #fda4af; }
-  button.btn.sm { height: 30px; padding: 0 10px; font-size: 12px; border-radius: 8px; }
+  button.btn.sm { height: 29px; padding: 0 10px; font-size: 12px; border-radius: 8px; }
+  button.btn.full { width: 100%; }
+
+  /* 穿透页专用样式 */
+  .hero-addr {
+    font: 800 22px/1.2 Consolas, monospace;
+    color: #93c5fd;
+    letter-spacing: -0.01em;
+    user-select: text;
+    word-break: break-all;
+  }
+  .warn-banner {
+    margin-top: 8px;
+    padding: 8px 12px;
+    border-radius: 10px;
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(251, 191, 36, 0.36);
+    color: #fde68a;
+    font-size: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .tunnel-list {
+    max-height: 170px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 4px;
+    border-radius: 11px;
+    background: rgba(6, 8, 14, 0.68);
+    border: 1px solid var(--border);
+    margin-bottom: 10px;
+  }
+  .tunnel-item {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    gap: 9px;
+    align-items: center;
+    padding: 8px 10px;
+    border-radius: 9px;
+    border: 1px solid transparent;
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--text);
+    cursor: pointer;
+    transition: 140ms ease;
+    text-align: left;
+  }
+  .tunnel-item:hover { background: rgba(255, 255, 255, 0.07); }
+  .tunnel-item.selected {
+    background: linear-gradient(95deg, rgba(99, 102, 241, 0.25), rgba(14, 165, 233, 0.14));
+    border-color: rgba(129, 140, 248, 0.48);
+  }
+  .udp-tag {
+    padding: 3px 7px;
+    border-radius: 6px;
+    font: 700 10.5px/1 Consolas, monospace;
+    background: rgba(99, 102, 241, 0.25);
+    color: #c7d2fe;
+    border: 1px solid rgba(129, 140, 248, 0.45);
+  }
+  .tunnel-main { min-width: 0; }
+  .tunnel-title { font-size: 12.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tunnel-sub { font: 11px/1.3 Consolas, monospace; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ping-chip { font: 600 11.5px/1 Consolas, monospace; color: var(--ok); white-space: nowrap; }
+  .ping-chip.warn { color: var(--warn); }
+  .ping-chip.bad { color: var(--bad); }
+  .ping-chip.muted { color: var(--faint); }
+  .state-chip { font-size: 11px; color: var(--muted); white-space: nowrap; }
+  .state-chip.ok { color: var(--ok); }
+
+  .acct-status { font-size: 12px; margin-bottom: 10px; min-height: 18px; }
+  .acct-status.ok { color: var(--ok); }
+  .acct-status.warn { color: var(--warn); }
+  .acct-status.bad { color: var(--bad); }
+  .acct-status.idle { color: var(--muted); }
 
   .table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   .table th { text-align: left; color: var(--muted); font-weight: 600; padding: 8px 10px; border-bottom: 1px solid var(--border); }
   .table td { padding: 8px 10px; border-bottom: 1px solid rgba(255,255,255,0.04); user-select: text; }
 
-  .code-box { padding: 10px 12px; border-radius: 10px; background: rgba(6, 8, 14, 0.72); border: 1px solid var(--border); font: 12px/1.55 Consolas, monospace; color: #c7d2fe; user-select: text; white-space: pre-wrap; word-break: break-all; }
+  .code-box { padding: 9px 11px; border-radius: 10px; background: rgba(6, 8, 14, 0.74); border: 1px solid var(--border); font: 12px/1.5 Consolas, monospace; color: #c7d2fe; user-select: text; white-space: pre-wrap; word-break: break-all; }
   .log-box { height: 430px; overflow-y: auto; padding: 12px 14px; border-radius: 12px; background: rgba(6, 8, 14, 0.78); border: 1px solid var(--border); font: 12px/1.65 Consolas, monospace; color: #b7c2da; user-select: text; }
   .log-box div { white-space: pre-wrap; word-break: break-all; }
+
+  .modal-mask {
+    position: fixed;
+    inset: 0;
+    z-index: 900;
+    background: rgba(4, 6, 12, 0.72);
+    backdrop-filter: blur(12px);
+    display: none;
+    place-items: center;
+    padding: 24px;
+  }
+  .modal-mask.open { display: grid; }
+  .modal-card {
+    width: min(760px, 100%);
+    max-height: 82vh;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    background: linear-gradient(160deg, rgba(24, 29, 50, 0.94), rgba(12, 15, 28, 0.96));
+    border: 1px solid var(--border-hi);
+    border-radius: 16px;
+    padding: 16px 18px;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+  }
+  .modal-scroll { overflow-y: auto; max-height: 54vh; border: 1px solid var(--border); border-radius: 10px; background: rgba(6, 8, 14, 0.72); }
 
   .footer-bar { height: 34px; flex: 0 0 auto; padding: 0 18px; border-top: 1px solid var(--border); background: rgba(10, 12, 22, 0.56); display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--muted); }
   #msg { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
@@ -149,15 +259,15 @@
         </div>
         <div class="brand-txt">
           <h1>SixM Pro · 独立专服中转控制台</h1>
-          <span>专为 i7-9750H (12线程) + 16GB 笔记本无头开服深度调优 · 16 MiB UDP 缓冲</span>
+          <span>i7-9750H (12线程) + 16GB 无头开服调优 · 16 MiB UDP + ChmlFrp 一键穿透</span>
         </div>
       </div>
 
       <div class="top-right">
         <span class="pill"><i class="dot" id="dSrv"></i><b id="tSrv">离线</b></span>
         <span class="pill">在线 <b id="tOnline">0 / 32</b></span>
-        <span class="pill">警察 <b id="tPolice">关闭</b></span>
-        <span class="pill" id="pillNet">内网 <b id="tLan">127.0.0.1:30120</b></span>
+        <span class="pill">穿透 <b id="tFrpc">未启动</b></span>
+        <span class="pill" id="pillNet">地址 <b id="tLan">127.0.0.1:30120</b></span>
         <div class="win-btns">
           <button class="win-btn" id="btnMin" title="最小化">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"/></svg>
@@ -184,7 +294,7 @@
             玩家与封禁
           </button>
           <button class="nav-btn" data-tab="world">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/></svg>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/></svg>
             世界与同步
           </button>
           <button class="nav-btn" data-tab="tunnel">
@@ -232,11 +342,12 @@
           <div class="card">
             <div class="card-head">
               <div>
-                <div class="card-title">一键启停与笔记本性能调度</div>
-                <div class="card-sub">启动时自动向内核注入 <code>SIXM_THREADS</code>、<code>SIXM_UDP_BUF_MB</code> 与 <code>ABOVE_NORMAL</code> 调度优先级；同局域网/EasyTier 自动每 2.5s 广播房间信标。</div>
+                <div class="card-title">一键开房与笔记本性能调度</div>
+                <div class="card-sub">「一键开房」自动启动专服（12 线程 Tokio + 16 MiB UDP 缓冲 + 高优先级调度）并联动 ChmlFrp 内网穿透及自动复制邀请文案。</div>
               </div>
-              <div class="row">
-                <button class="btn primary" id="btnToggleServer">启动独立专服</button>
+              <div class="row-nowrap">
+                <button class="btn primary" id="btnOneClick">一键开房（专服+穿透）</button>
+                <button class="btn" id="btnToggleServer">启动独立专服</button>
                 <button class="btn" id="btnAutoRestart">崩服自启：开</button>
                 <button class="btn" id="btnBeacon">LAN广播：开</button>
               </div>
@@ -256,11 +367,12 @@
           <div class="card">
             <div class="card-head">
               <div>
-                <div class="card-title">快速邀请好友（客户端零配置粘贴即进）</div>
+                <div class="card-title">快速邀请好友（支持客户端 Insert 直连与 ~ 控制台）</div>
                 <div class="card-sub">证书指纹：<code id="lblFp">—</code></div>
               </div>
-              <div class="row">
+              <div class="row-nowrap">
                 <button class="btn emerald" id="btnCopyInvite">复制邀请文案</button>
+                <button class="btn" id="btnCopyCmd">复制 connect</button>
                 <button class="btn" id="btnCopyLink">复制 sixm:// 链接</button>
               </div>
             </div>
@@ -293,9 +405,7 @@
 
           <div class="grid-2">
             <div class="card">
-              <div class="card-head">
-                <div class="card-title">在线玩家列表</div>
-              </div>
+              <div class="card-head"><div class="card-title">在线玩家列表</div></div>
               <table class="table">
                 <thead><tr><th>ID / 昵称</th><th>延迟</th><th>操作</th></tr></thead>
                 <tbody id="tbPlayers"><tr><td colspan="3" style="color:var(--muted)">暂无玩家在线</td></tr></tbody>
@@ -303,9 +413,7 @@
             </div>
 
             <div class="card">
-              <div class="card-head">
-                <div class="card-title">封禁名单 (bans.json)</div>
-              </div>
+              <div class="card-head"><div class="card-title">封禁名单 (bans.json)</div></div>
               <table class="table">
                 <thead><tr><th>玩家 / 公钥前缀</th><th>操作</th></tr></thead>
                 <tbody id="tbBans"><tr><td colspan="2" style="color:var(--muted)">暂无封禁记录</td></tr></tbody>
@@ -320,7 +428,7 @@
             <div class="card-head">
               <div>
                 <div class="card-title">全房世界同步与警察开关</div>
-                <div class="card-sub">已修复 2~3 人自由模式载具/人物/天气/警察不同步：通过服务端控制平面实时广播给所有在线与后续加入的玩家。</div>
+                <div class="card-sub">通过服务端控制平面实时广播给所有在线与后续加入的玩家，保持 2–3 人自由模式载具/人物/天气/警察完全一致。</div>
               </div>
               <button class="btn" id="btnSaveWorld">立即保存世界快照</button>
             </div>
@@ -354,60 +462,164 @@
 
             <div class="row">
               <button class="btn" id="btnPolice">全房警察通缉：关闭</button>
-              <input class="glass-input" id="inpSay" placeholder="向房间内所有玩家顶部广播一条系统公告…" />
+              <input class="glass-input" id="inpSay" style="flex:1" placeholder="向房间内所有玩家顶部广播一条系统公告…" />
               <button class="btn emerald" id="btnSay">发送全服公告</button>
             </div>
           </div>
         </section>
 
-        <!-- 页面 4: 穿透与开服包 -->
+        <!-- 页面 4: ChmlFrp 穿透与开服包 -->
         <section class="page" id="page-tunnel">
+          <!-- 房间地址 Hero 卡片 -->
           <div class="card">
-            <div class="card-head">
-              <div>
-                <div class="card-title">房间名、自定义端口与公网地址</div>
-                <div class="card-sub">无论你使用 EasyTier 组网 IP、ChmlFrp / Playit 隧道域名，还是家庭宽带公网 IP，填在这里即可生成完整邀请卡。</div>
+            <div class="card-head" style="margin-bottom:8px">
+              <div style="min-width:0">
+                <div class="card-sub" style="margin-bottom:4px">当前对外房间地址（好友在游戏中按 Insert 粘贴直连）</div>
+                <div class="hero-addr" id="tunnelHeroAddr">127.0.0.1:30120</div>
+                <div class="card-sub" id="tunnelSubLan">本机内网：127.0.0.1:30120</div>
               </div>
-              <button class="btn" id="btnFrpc" disabled>未检测到 frpc.exe</button>
+              <div class="row-nowrap">
+                <button class="btn primary" id="btnOneClick2">一键开房</button>
+                <button class="btn danger" id="btnStopSrv2">停止服务器</button>
+                <button class="btn emerald" id="btnCopyInvite2">复制邀请</button>
+              </div>
             </div>
-            <div class="row" style="margin-bottom:12px">
-              <div class="field">
-                <label>房间展示名称</label>
-                <input class="glass-input" id="inpRoomName" />
+
+            <div class="warn-banner" id="portMismatchBar" style="display:none">
+              <span id="txtPortMismatch">端口不一致</span>
+              <button class="btn sm amber" id="btnAlignPort">一键对齐服务器端口</button>
+            </div>
+
+            <div class="grid-3" style="margin-top:10px">
+              <div class="kpi">
+                <div class="kpi-lbl">选中隧道延迟</div>
+                <div class="kpi-num" id="kChmlPing">-- ms</div>
               </div>
-              <div class="field" style="max-width:140px">
-                <label>本机 UDP 端口</label>
-                <input class="glass-input" id="inpPort" type="number" min="1" max="65535" />
+              <div class="kpi">
+                <div class="kpi-lbl">隧道状态</div>
+                <div class="kpi-num" id="kChmlState">—</div>
               </div>
-              <div class="field">
-                <label>公网 / 穿透地址（例：gz.3.frp.one:35917）</label>
-                <input class="glass-input" id="inpPublic" placeholder="留空则使用局域网地址" />
+              <div class="kpi">
+                <div class="kpi-lbl">frpc 穿透进程</div>
+                <div class="kpi-num" id="kChmlFrpc">未启动</div>
               </div>
-              <button class="btn primary" id="btnSaveMeta" style="align-self:flex-end">保存连接设置</button>
+            </div>
+          </div>
+
+          <!-- 左：我的隧道 | 右：ChmlFrp 账号 & 邀请命令 -->
+          <div class="grid-tunnel">
+            <div class="card">
+              <div class="card-head" style="margin-bottom:8px">
+                <div>
+                  <div class="card-title" style="white-space:nowrap">我的隧道 (UDP)</div>
+                  <div class="card-sub">点击选中或双击套用</div>
+                </div>
+                <div class="row-nowrap">
+                  <button class="btn sm" id="btnPingNodes">节点测速</button>
+                  <button class="btn sm" id="btnChmlRefresh">刷新</button>
+                  <button class="btn sm" id="btnInstallFrpc">安装 frpc</button>
+                  <button class="btn sm" id="btnImportLauncher">导入启动器</button>
+                </div>
+              </div>
+
+              <div class="tunnel-list" id="tunnelList">
+                <div style="padding:18px;text-align:center;color:var(--faint);font-size:12px">尚未读取到 UDP 隧道，请右侧「登录账号 → 读取登录状态」或绑定面板 Token</div>
+              </div>
+
+              <div class="row" style="margin-bottom:9px">
+                <div class="field" style="flex:1.4">
+                  <label>节点名称</label>
+                  <input class="glass-input" id="inpChmlNode" placeholder="例如 北京多线-2" />
+                </div>
+                <div class="field" style="flex:0.8;min-width:95px">
+                  <label>外网端口</label>
+                  <input class="glass-input" id="inpChmlRemotePort" placeholder="35917" />
+                </div>
+                <div class="field" style="flex:1">
+                  <label>隧道名称</label>
+                  <input class="glass-input" id="inpChmlTunnelName" value="sixm-room" />
+                </div>
+                <button class="btn primary" id="btnCreateTunnel" style="align-self:flex-end">新建 UDP 隧道</button>
+              </div>
+
+              <div class="row">
+                <button class="btn sm primary" id="btnUseTunnel">用选中隧道</button>
+                <button class="btn sm emerald" id="btnFrpc">启动 frpc</button>
+                <button class="btn sm" id="btnCopyInvite3">复制邀请文本</button>
+                <button class="btn sm" id="btnOpenPaste">粘贴 frpc.ini / 地址</button>
+              </div>
+            </div>
+
+            <div style="display:flex;flex-direction:column;gap:12px">
+              <div class="card">
+                <div class="card-head" style="margin-bottom:6px">
+                  <div>
+                    <div class="card-title">ChmlFrp 账号联动</div>
+                    <div class="card-sub">登录态仅存本机 auth.json，不外传</div>
+                  </div>
+                </div>
+                <div class="acct-status idle" id="lblChmlStatus">未登录 · 点「登录账号」再「读取登录状态」</div>
+                <button class="btn primary full" id="btnReadLogin" style="margin-bottom:8px">读取登录状态</button>
+                <div class="row" style="margin-bottom:10px">
+                  <button class="btn sm" style="flex:1" id="btnOpenLogin">登录账号</button>
+                  <button class="btn sm" style="flex:1" id="btnOpenPanel">打开面板</button>
+                  <button class="btn sm danger" id="btnLogout">退出</button>
+                </div>
+                <div class="row">
+                  <input class="glass-input" id="inpChmlToken" type="password" style="flex:1" placeholder="粘贴面板 Token（新建隧道/拉取配置用）" />
+                  <button class="btn sm" id="btnBindToken">绑定</button>
+                </div>
+              </div>
+
+              <div class="card">
+                <div class="card-head" style="margin-bottom:6px">
+                  <div>
+                    <div class="card-title">快捷邀请命令</div>
+                    <div class="card-sub">好友按 Insert 粘贴即可加入</div>
+                  </div>
+                  <button class="btn sm" id="btnCopyCmd2">复制</button>
+                </div>
+                <div class="code-box" id="boxConnectCmd">connect 127.0.0.1:30120</div>
+              </div>
             </div>
           </div>
 
           <div class="grid-2">
             <div class="card">
-              <div class="card-head">
+              <div class="card-head" style="margin-bottom:8px">
                 <div>
-                  <div class="card-title">一键导出笔记本独立开服绿色包</div>
-                  <div class="card-sub">零 GTA6 游戏本体文件、体积仅 ~10MB。拷到那台 i7-9750H + 1050 笔记本解压后双击「一键启动独立服务器.cmd」直接开服当主机中转！</div>
-                </div>
-              </div>
-              <button class="btn primary" id="btnExport">导出绿色开服压缩包 (.zip)</button>
-            </div>
-
-            <div class="card">
-              <div class="card-head">
-                <div>
-                  <div class="card-title">仓库内核同步 (kxbqn03/sixm-pro)</div>
-                  <div class="card-sub" id="lblRemoteInfo">检查与同步最新服务端二进制与官方资源，绝不覆盖密钥与 server.toml。</div>
+                  <div class="card-title">手动公网地址 &amp; 端口设置</div>
+                  <div class="card-sub">若使用 EasyTier / Playit / 家庭宽带公网 IP，也可直接在此手填覆盖。</div>
                 </div>
               </div>
               <div class="row">
-                <button class="btn" id="btnCheckUpd">检查更新</button>
-                <button class="btn emerald" id="btnUpdSrv">在线同步服务端核心</button>
+                <div class="field">
+                  <label>房间展示名称</label>
+                  <input class="glass-input" id="inpRoomName" />
+                </div>
+                <div class="field" style="max-width:110px">
+                  <label>UDP 端口</label>
+                  <input class="glass-input" id="inpPort" type="number" min="1" max="65535" />
+                </div>
+                <div class="field">
+                  <label>公网 / 穿透地址</label>
+                  <input class="glass-input" id="inpPublic" placeholder="留空则使用局域网地址" />
+                </div>
+                <button class="btn primary" id="btnSaveMeta" style="align-self:flex-end">保存设置</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head" style="margin-bottom:8px">
+                <div>
+                  <div class="card-title">笔记本绿色开服包 &amp; 仓库同步</div>
+                  <div class="card-sub" id="lblRemoteInfo">更新源：kxbqn03/sixm-pro（零游戏文件导出到 i7-9750H 笔记本）</div>
+                </div>
+              </div>
+              <div class="row">
+                <button class="btn sm primary" id="btnExport">导出绿色开服包 (.zip)</button>
+                <button class="btn sm" id="btnCheckUpd">检查更新</button>
+                <button class="btn sm emerald" id="btnUpdSrv">同步服务端核心</button>
               </div>
             </div>
           </div>
@@ -417,9 +629,7 @@
         <section class="page" id="page-logs">
           <div class="card">
             <div class="card-head">
-              <div>
-                <div class="card-title">实时专服 stdout / stderr 与控制日志</div>
-              </div>
+              <div><div class="card-title">实时专服 stdout / stderr 与穿透日志</div></div>
             </div>
             <div class="log-box" id="log"><div>就绪。</div></div>
           </div>
@@ -429,8 +639,48 @@
 
     <footer class="footer-bar">
       <div id="msg">准备就绪</div>
-      <div>SixM Pro Server · v<span id="lblFootVer">1.0.0</span></div>
+      <div>SixM Pro Server · v<span id="lblFootVer">1.1.0</span></div>
     </footer>
+  </div>
+
+  <!-- 节点测速 Modal -->
+  <div class="modal-mask" id="nodeModal">
+    <div class="modal-card">
+      <div class="card-head" style="margin-bottom:0">
+        <div>
+          <div class="card-title">ChmlFrp 节点表与实时测速</div>
+          <div class="card-sub" id="lblNodeSummary">正在加载节点…</div>
+        </div>
+        <div class="row-nowrap">
+          <button class="btn sm" id="btnRePingNodes">重新测速</button>
+          <button class="btn sm" id="btnCloseNodeModal">关闭</button>
+        </div>
+      </div>
+      <div class="modal-scroll">
+        <table class="table">
+          <thead><tr><th>协议</th><th>节点名</th><th>地区</th><th>组别</th><th>实测延迟</th><th>操作</th></tr></thead>
+          <tbody id="tbNodes"><tr><td colspan="6" style="color:var(--muted)">暂无节点数据</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- 粘贴 frpc.ini Modal -->
+  <div class="modal-mask" id="pasteModal">
+    <div class="modal-card" style="width:min(620px, 100%)">
+      <div class="card-head" style="margin-bottom:0">
+        <div>
+          <div class="card-title">粘贴 ChmlFrp 配置文件 / 公网地址</div>
+          <div class="card-sub">支持直接整段粘贴面板「配置文件 → Frpc.ini」或单行「域名:端口」，自动写入本目录 frpc.ini。</div>
+        </div>
+        <button class="btn sm" id="btnClosePasteModal">关闭</button>
+      </div>
+      <textarea class="glass-input" id="txtPasteIni" rows="9" placeholder="[common]&#10;server_addr = bj.2.frp.one&#10;...&#10;&#10;或直接粘贴：bj.2.frp.one:35917"></textarea>
+      <div class="row" style="justify-content:flex-end">
+        <button class="btn" id="btnCancelPaste">取消</button>
+        <button class="btn primary" id="btnApplyPaste">解析并保存应用</button>
+      </div>
+    </div>
   </div>
 
 <script>
@@ -463,7 +713,7 @@
   const seeded = new Set();
   const seedOnce = (sel, val) => {
     const el = $(sel);
-    if (el && !seeded.has(sel) && document.activeElement !== el && val !== undefined) {
+    if (el && !seeded.has(sel) && document.activeElement !== el && val !== undefined && val !== '') {
       el.value = String(val);
       seeded.add(sel);
     }
@@ -473,8 +723,18 @@
 
   let lastState = null;
   let lastLogLen = 0;
+  let lastAutoCopy = 0;
 
+  const copyText = async (txt, label) => {
+    if (!txt) return;
+    try { await navigator.clipboard.writeText(txt); send('copied', label); }
+    catch (_) { send('copied', label); }
+  };
+
+  $('#btnOneClick').onclick = () => send('oneClickHost');
+  $('#btnOneClick2').onclick = () => send('oneClickHost');
   $('#btnToggleServer').onclick = () => send('toggleServer');
+  $('#btnStopSrv2').onclick = () => { if (lastState?.running) send('toggleServer'); };
   $('#btnAutoRestart').onclick = () => send('toggleAutoRestart');
   $('#btnBeacon').onclick = () => send('toggleBeacon');
   $('#btnPickDir').onclick = () => send('pickServerDir');
@@ -486,6 +746,46 @@
   $('#btnExport').onclick = () => send('exportBundle');
   $('#btnCheckUpd').onclick = () => send('checkUpdate');
   $('#btnUpdSrv').onclick = () => send('updateServer');
+
+  $('#btnReadLogin').onclick = () => send('chmlReadLogin');
+  $('#btnOpenLogin').onclick = () => send('chmlOpenLogin');
+  $('#btnOpenPanel').onclick = () => send('chmlOpenPanel');
+  $('#btnLogout').onclick = () => send('chmlLogout');
+  $('#btnBindToken').onclick = () => {
+    const v = $('#inpChmlToken').value.trim();
+    if (v) send('chmlBindToken', v);
+  };
+  $('#btnChmlRefresh').onclick = () => send('chmlRefreshTunnels');
+  $('#btnInstallFrpc').onclick = () => send('chmlInstallFrpc');
+  $('#btnImportLauncher').onclick = () => send('chmlImportLauncher');
+  $('#btnAlignPort').onclick = () => send('chmlAlignPort');
+  $('#btnUseTunnel').onclick = () => {
+    const sel = lastState?.chml?.selected_tunnel || '';
+    if (sel) send('chmlUseTunnel', sel);
+  };
+  $('#btnCreateTunnel').onclick = () => send('chmlCreateTunnel', JSON.stringify({
+    name: $('#inpChmlTunnelName').value.trim() || 'sixm-room',
+    node: $('#inpChmlNode').value.trim(),
+    remotePort: Number($('#inpChmlRemotePort').value.trim() || 0),
+  }));
+
+  $('#btnPingNodes').onclick = () => {
+    $('#nodeModal').classList.add('open');
+    if (!lastState?.chml?.nodes?.length) send('chmlPingNodes');
+  };
+  $('#btnRePingNodes').onclick = () => send('chmlPingNodes');
+  $('#btnCloseNodeModal').onclick = () => $('#nodeModal').classList.remove('open');
+
+  $('#btnOpenPaste').onclick = () => $('#pasteModal').classList.add('open');
+  $('#btnClosePasteModal').onclick = () => $('#pasteModal').classList.remove('open');
+  $('#btnCancelPaste').onclick = () => $('#pasteModal').classList.remove('open');
+  $('#btnApplyPaste').onclick = () => {
+    const raw = $('#txtPasteIni').value.trim();
+    if (raw) {
+      send('chmlPasteIni', raw);
+      $('#pasteModal').classList.remove('open');
+    }
+  };
 
   $('#btnSaveMax').onclick = () => send('setMaxPlayers', $('#inpMax').value);
   $('#btnSavePass').onclick = () => send('setPassword', $('#inpPass').value);
@@ -504,25 +804,102 @@
     publicAddr: $('#inpPublic').value,
   }));
 
-  const copyText = async (txt, label) => {
-    if (!txt) return;
-    try { await navigator.clipboard.writeText(txt); send('copied', label); }
-    catch (_) { prompt('请复制以下内容：', txt); }
-  };
-  $('#btnCopyInvite').onclick = () => copyText(lastState ? lastState.inviteText : '', '邀请文案');
-  $('#btnCopyLink').onclick = () => copyText(lastState ? lastState.roomLink : '', 'sixm:// 链接');
+  $('#btnCopyInvite').onclick = () => copyText(lastState?.inviteText || '', '邀请文案');
+  $('#btnCopyInvite2').onclick = () => copyText(lastState?.inviteText || '', '邀请文案');
+  $('#btnCopyInvite3').onclick = () => copyText(lastState?.inviteText || '', '邀请文案');
+  $('#btnCopyLink').onclick = () => copyText(lastState?.roomLink || '', 'sixm:// 链接');
+  $('#btnCopyCmd').onclick = () => copyText(lastState?.connectCmd || '', 'connect 指令');
+  $('#btnCopyCmd2').onclick = () => copyText(lastState?.connectCmd || '', 'connect 指令');
+
+  function renderTunnels(chml, port) {
+    const box = $('#tunnelList');
+    const ts = chml.tunnels || [];
+    const key = JSON.stringify({ ts, sel: chml.selected_tunnel, port });
+    if (box.dataset.key === key) return;
+    box.dataset.key = key;
+    box.innerHTML = '';
+    if (!ts.length) {
+      box.innerHTML = `<div style="padding:18px;text-align:center;color:var(--faint);font-size:12px">暂无 UDP 隧道（请点右侧「登录账号 → 读取登录状态」或绑定面板 Token，本地端口需为 ${port}）</div>`;
+      return;
+    }
+    ts.forEach((t) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'tunnel-item' + (t.name === chml.selected_tunnel ? ' selected' : '');
+      const pingTxt = t.ping_ms != null ? `${t.ping_ms} ms` : '-- ms';
+      const pingCls = t.ping_ms == null ? 'muted' : t.ping_ms <= 65 ? '' : t.ping_ms <= 125 ? 'warn' : 'bad';
+      const mark = t.port_match ? '★ ' : '! ';
+      btn.innerHTML = `
+        <span class="udp-tag">${t.tunnel_type || 'UDP'}</span>
+        <div class="tunnel-main">
+          <div class="tunnel-title">${mark}${t.name} · ${t.node || '未知节点'}</div>
+          <div class="tunnel-sub">${t.local_ip || '127.0.0.1'}:${t.local_port || '?'} → ${t.addr || '无地址'}${t.port_match ? '' : ' (端口不符)'}</div>
+        </div>
+        <span class="ping-chip ${pingCls}">${pingTxt}</span>
+        <span class="state-chip ${t.online ? 'ok' : ''}">${t.state_label || (t.online ? '在线' : '离线')}</span>
+      `;
+      btn.onclick = () => send('chmlUseTunnel', t.name);
+      box.appendChild(btn);
+    });
+  }
+
+  function renderNodes(chml) {
+    const tb = $('#tbNodes');
+    const nodes = chml.nodes || [];
+    const testing = !!chml.testing_nodes;
+    setText('#lblNodeSummary', testing ? '正在并发探测节点延迟…' : `共加载 ${nodes.length} 个节点（UDP 节点优先展示）`);
+    $('#btnRePingNodes').disabled = testing;
+    const key = JSON.stringify({ nodes, testing });
+    if (tb.dataset.key === key) return;
+    tb.dataset.key = key;
+    tb.innerHTML = '';
+    if (!nodes.length) {
+      tb.innerHTML = `<tr><td colspan="6" style="color:var(--muted)">${testing ? '正在请求节点表并测速…' : '暂无节点数据'}</td></tr>`;
+      return;
+    }
+    nodes.forEach((n) => {
+      const tr = document.createElement('tr');
+      const msTxt = n.ping_ms != null ? `${n.ping_ms} ms` : '无 IP';
+      const msCol = n.ping_ms == null ? 'var(--faint)' : n.ping_ms <= 65 ? 'var(--ok)' : n.ping_ms <= 125 ? 'var(--warn)' : 'var(--bad)';
+      tr.innerHTML = `
+        <td><span class="udp-tag" style="${n.udp ? '' : 'opacity:.45'}">${n.udp ? 'UDP' : 'TCP'}</span></td>
+        <td style="font-weight:600">${n.name}</td>
+        <td>${n.area || '—'}</td>
+        <td>${n.group || '—'}</td>
+        <td style="font-family:Consolas,monospace;color:${msCol}">${msTxt}</td>
+        <td></td>
+      `;
+      const b = document.createElement('button');
+      b.className = 'btn sm';
+      b.textContent = '选用';
+      b.onclick = () => {
+        $('#inpChmlNode').value = n.name;
+        $('#nodeModal').classList.remove('open');
+      };
+      tr.lastElementChild.appendChild(b);
+      tb.appendChild(tr);
+    });
+  }
 
   window.pull = (s) => {
     if (!s) return;
     lastState = s;
     try {
-      setText('#lblFootVer', s.version || '1.0.0');
+      setText('#lblFootVer', s.version || '1.1.0');
       setDot('#dSrv', s.running ? 'ok' : 'bad');
       setText('#tSrv', s.running ? '在线运行中' : '已离线');
       setText('#tOnline', `${s.playersCount || 0} / ${s.maxPlayers || 32}`);
-      setText('#tPolice', s.policeOn ? '开启' : '关闭');
+      const frpcLabel = s.chml?.launcher_running ? '启动器接管' : (s.frpcRunning ? '运行中' : '未启动');
+      setText('#tFrpc', frpcLabel);
       setText('#tLan', s.publicAddr || s.lanAddr || '127.0.0.1:30120');
       setText('#msg', s.msg || '准备就绪');
+
+      if (s.autoCopySeq && s.autoCopySeq > lastAutoCopy) {
+        lastAutoCopy = s.autoCopySeq;
+        if (s.inviteText) {
+          navigator.clipboard?.writeText(s.inviteText).catch(() => {});
+        }
+      }
 
       if (s.hw) {
         setText('#kCpu', `${s.hw.cpu_usage_pct}%`);
@@ -539,8 +916,9 @@
       setText('#kBanSub', `已封禁 ${s.bansCount || 0} 人`);
 
       const srvBtn = $('#btnToggleServer');
-      srvBtn.textContent = s.running ? '安全停止专服' : '启动独立专服';
-      srvBtn.className = 'btn ' + (s.running ? 'danger' : 'primary');
+      srvBtn.textContent = s.running ? '停止专服' : '启动专服';
+      srvBtn.className = 'btn ' + (s.running ? 'danger' : '');
+      $('#btnStopSrv2').disabled = !s.running;
 
       setText('#btnAutoRestart', '崩服自启：' + (s.autoRestart ? '开' : '关'));
       setText('#btnBeacon', 'LAN广播：' + (s.autoBeacon ? '开' : '关'));
@@ -548,17 +926,61 @@
       $('#inpDir').value = s.serverDir || '未找到 sixm-server.exe';
       setText('#lblFp', s.fingerprint || '启动一次后生成');
       setText('#boxInvite', s.inviteText || '');
+      setText('#boxConnectCmd', s.connectCmd || 'connect 127.0.0.1:30120');
       setText('#lblRemoteInfo', s.remoteTag ? `远端最新版本：${s.remoteTag}` : '更新源：kxbqn03/sixm-pro');
 
+      const heroAddr = s.publicAddr ? s.publicAddr : `${s.lanAddr || '127.0.0.1:30120'}（局域网）`;
+      setText('#tunnelHeroAddr', heroAddr);
+      setText('#tunnelSubLan', `本机内网：${s.lanAddr || '127.0.0.1:30120'} · 需 UDP 隧道本地端口 ${s.port || 30120}`);
+
+      const chml = s.chml || {};
+      const mismatchBar = $('#portMismatchBar');
+      if (chml.port_mismatch_hint) {
+        mismatchBar.style.display = 'flex';
+        setText('#txtPortMismatch', chml.port_mismatch_hint);
+      } else {
+        mismatchBar.style.display = 'none';
+      }
+
+      const selT = (chml.tunnels || []).find((t) => t.name === chml.selected_tunnel) || (chml.tunnels || [])[0];
+      const pingEl = $('#kChmlPing');
+      if (selT && selT.ping_ms != null) {
+        pingEl.textContent = `${selT.ping_ms} ms`;
+        pingEl.className = 'kpi-num ' + (selT.ping_ms <= 65 ? 'ok' : selT.ping_ms <= 125 ? 'warn' : 'bad');
+      } else {
+        pingEl.textContent = '-- ms';
+        pingEl.className = 'kpi-num';
+      }
+      const stEl = $('#kChmlState');
+      stEl.textContent = selT ? selT.state_label : '—';
+      stEl.className = 'kpi-num ' + (selT?.online ? 'ok' : '');
+
+      const frpcEl = $('#kChmlFrpc');
+      frpcEl.textContent = chml.launcher_running ? '启动器托管中' : (s.frpcRunning ? '运行中' : (s.hasFrpcExe ? '就绪未启' : '缺 frpc.exe'));
+      frpcEl.className = 'kpi-num ' + ((chml.launcher_running || s.frpcRunning) ? 'ok' : '');
+
       const frpcBtn = $('#btnFrpc');
-      frpcBtn.disabled = !s.hasFrpc;
-      frpcBtn.textContent = !s.hasFrpc ? '未检测到 frpc.exe' : (s.frpcRunning ? '停止 frpc 穿透' : '启动 frpc 穿透');
+      frpcBtn.disabled = !s.hasFrpcExe && !s.frpcRunning;
+      frpcBtn.textContent = s.frpcRunning ? '停止 frpc' : (s.hasFrpcExe ? '启动 frpc' : '需安装 frpc');
+      frpcBtn.className = 'btn sm ' + (s.frpcRunning ? 'danger' : 'emerald');
+
+      const instBtn = $('#btnInstallFrpc');
+      instBtn.disabled = !!chml.installing_frpc;
+      instBtn.textContent = chml.installing_frpc ? '安装中…' : (s.hasFrpcExe ? 'frpc 已就绪' : '安装 frpc');
+
+      const statusEl = $('#lblChmlStatus');
+      statusEl.textContent = chml.status_text || '未读取登录';
+      statusEl.className = 'acct-status ' + (chml.status_kind || 'idle');
 
       seedOnce('#inpMax', s.maxPlayers || 32);
       seedOnce('#inpRoomName', s.roomName || 'SixM Pro 极速专服');
       seedOnce('#inpPort', s.port || 30120);
       seedOnce('#inpPublic', s.publicAddr || '');
       seedOnce('#inpTime', s.worldTime || '12:00');
+      seedOnce('#inpChmlNode', chml.selected_node || '');
+
+      renderTunnels(chml, s.port || 30120);
+      renderNodes(chml);
 
       const pKey = JSON.stringify(s.players || []);
       const tbP = $('#tbPlayers');

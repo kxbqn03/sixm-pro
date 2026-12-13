@@ -10,3 +10,6 @@ apps/sixm-pro-client/assets/*.dll
 apps/sixm-pro-client/assets/*.exe
 **/*.WebView2/
 Cargo.lock.bak
+auth.json
+chml-login/
+frpc.ini

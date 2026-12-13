@@ -8,6 +8,7 @@
 //! - 一键导出绿色免安装开服包、GitHub `kxbqn03/sixm-pro` 自动检查与核心更新
 
 mod bundle;
+mod chml;
 mod ctl;
 
 use serde::{Deserialize, Serialize};
@@ -34,6 +35,8 @@ struct ServerUiConfig {
     public_addr: String,
     auto_restart: bool,
     auto_beacon: bool,
+    selected_tunnel: String,
+    chml_node: String,
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -56,6 +59,7 @@ struct ServerState {
     server_dir: String,
     has_server_exe: bool,
     has_frpc: bool,
+    has_frpc_exe: bool,
     running: bool,
     frpc_running: bool,
     want_running: bool,
@@ -68,7 +72,9 @@ struct ServerState {
     public_addr: String,
     lan_addr: String,
     room_link: String,
+    connect_cmd: String,
     invite_text: String,
+    auto_copy_seq: u64,
     max_players: u32,
     players_count: usize,
     objects_count: usize,
@@ -82,6 +88,7 @@ struct ServerState {
     players: Vec<PlayerRow>,
     bans: Vec<BanRow>,
     hw: Option<sysinfo::HardwareSnapshot>,
+    chml: chml::ChmlState,
     remote_tag: String,
     remote_notes: String,
     busy: bool,
@@ -95,6 +102,7 @@ impl Default for ServerState {
             server_dir: String::new(),
             has_server_exe: false,
             has_frpc: false,
+            has_frpc_exe: false,
             running: false,
             frpc_running: false,
             want_running: false,
@@ -107,7 +115,9 @@ impl Default for ServerState {
             public_addr: String::new(),
             lan_addr: "127.0.0.1:30120".into(),
             room_link: String::new(),
+            connect_cmd: "connect 127.0.0.1:30120".into(),
             invite_text: String::new(),
+            auto_copy_seq: 0,
             max_players: 32,
             players_count: 0,
             objects_count: 0,
@@ -121,6 +131,7 @@ impl Default for ServerState {
             players: Vec::new(),
             bans: Vec::new(),
             hw: None,
+            chml: chml::ChmlState::default(),
             remote_tag: String::new(),
             remote_notes: String::new(),
             busy: false,
@@ -137,6 +148,7 @@ impl ServerState {
             "serverDir": self.server_dir,
             "hasServerExe": self.has_server_exe,
             "hasFrpc": self.has_frpc,
+            "hasFrpcExe": self.has_frpc_exe,
             "running": self.running,
             "frpcRunning": self.frpc_running,
             "autoRestart": self.auto_restart,
@@ -148,7 +160,9 @@ impl ServerState {
             "publicAddr": self.public_addr,
             "lanAddr": self.lan_addr,
             "roomLink": self.room_link,
+            "connectCmd": self.connect_cmd,
             "inviteText": self.invite_text,
+            "autoCopySeq": self.auto_copy_seq,
             "maxPlayers": self.max_players,
             "playersCount": self.players_count,
             "objectsCount": self.objects_count,
@@ -162,6 +176,7 @@ impl ServerState {
             "players": self.players,
             "bans": self.bans,
             "hw": self.hw,
+            "chml": self.chml,
             "remoteTag": self.remote_tag,
             "remoteNotes": self.remote_notes,
             "busy": self.busy,
@@ -211,6 +226,8 @@ fn save_ui_cfg(st: &Arc<Mutex<ServerState>>) {
             public_addr: s.public_addr.clone(),
             auto_restart: s.auto_restart,
             auto_beacon: s.auto_beacon,
+            selected_tunnel: s.chml.selected_tunnel.clone(),
+            chml_node: s.chml.selected_node.clone(),
         }
     };
     let p = config_path();
@@ -326,7 +343,9 @@ fn sync_toml_into_state(st: &Arc<Mutex<ServerState>>) {
 
     let mut s = st.lock().unwrap();
     s.has_server_exe = dir.join("sixm-server.exe").is_file();
-    s.has_frpc = dir.join("frpc.exe").is_file() && dir.join("frpc.ini").is_file();
+    s.has_frpc_exe = dir.join("frpc.exe").is_file();
+    s.has_frpc = s.has_frpc_exe && dir.join("frpc.ini").is_file();
+    s.chml.has_token = !chml::load_auth(&dir).token.is_empty();
     s.bind = bind;
     s.port = port;
     s.control_addr = control;
@@ -334,7 +353,38 @@ fn sync_toml_into_state(st: &Arc<Mutex<ServerState>>) {
         s.max_players = max_p;
     }
     s.lan_addr = lan_addr;
+    for t in &mut s.chml.tunnels {
+        t.port_match = t.local_port > 0 && t.local_port == port;
+    }
+    update_port_mismatch_hint(&mut s, &dir);
     refresh_invite_fields(&mut s);
+}
+
+fn update_port_mismatch_hint(s: &mut ServerState, dir: &Path) {
+    if let Some(t) = s
+        .chml
+        .tunnels
+        .iter()
+        .find(|t| t.name == s.chml.selected_tunnel)
+    {
+        if t.local_port > 0 && t.local_port != s.port {
+            s.chml.port_mismatch_hint = format!(
+                "选中隧道本地端口 {} 与服务器 UDP 端口 {} 不一致（可点「对齐端口」）",
+                t.local_port, s.port
+            );
+            return;
+        }
+    }
+    if let Some(lp) = chml::frpc_ini_local_port(dir) {
+        if lp > 0 && lp != s.port {
+            s.chml.port_mismatch_hint = format!(
+                "frpc.ini 本地端口 {} 与服务器 UDP 端口 {} 不一致",
+                lp, s.port
+            );
+            return;
+        }
+    }
+    s.chml.port_mismatch_hint.clear();
 }
 
 fn refresh_invite_fields(s: &mut ServerState) {
@@ -344,6 +394,7 @@ fn refresh_invite_fields(s: &mut ServerState) {
         s.lan_addr.clone()
     };
     s.room_link = room::build_room_link(&target, None);
+    s.connect_cmd = format!("connect {target}");
     s.invite_text = room::build_invite_text(&s.room_name, &target, None, &format!("v{APP_VERSION}"));
 }
 
@@ -464,20 +515,138 @@ fn stop_server_proc(st: &Arc<Mutex<ServerState>>, handles: &Arc<Mutex<RuntimeHan
     append_log(st, "专服已安全停止");
 }
 
-fn start_frpc(st: &Arc<Mutex<ServerState>>, handles: &Arc<Mutex<RuntimeHandles>>) {
-    let dir = PathBuf::from(&st.lock().unwrap().server_dir);
+fn select_tunnel_in_state(s: &mut ServerState, tunnel_name: &str, dir: &Path) -> Option<chml::ChmlTunnel> {
+    let idx = s
+        .chml
+        .tunnels
+        .iter()
+        .position(|t| t.name == tunnel_name)
+        .or_else(|| s.chml.tunnels.iter().position(|t| t.port_match))
+        .or_else(|| (!s.chml.tunnels.is_empty()).then_some(0))?;
+    let t = s.chml.tunnels[idx].clone();
+    s.chml.selected_tunnel = t.name.clone();
+    if !t.node.is_empty() {
+        s.chml.selected_node = t.node.clone();
+    }
+    if !t.addr.is_empty() {
+        // 已有域名地址、端口没变时不被节点裸 IPv4 覆盖
+        let cur_is_dom = !s.public_addr.is_empty()
+            && !chml::is_ipv4(
+                s.public_addr
+                    .rsplit_once(':')
+                    .map_or(s.public_addr.as_str(), |(h, _)| h),
+            );
+        let new_is_ipv4 = chml::is_ipv4(
+            t.addr
+                .rsplit_once(':')
+                .map_or(t.addr.as_str(), |(h, _)| h),
+        );
+        let same_port = s
+            .public_addr
+            .rsplit_once(':')
+            .zip(t.addr.rsplit_once(':'))
+            .is_some_and(|((_, p1), (_, p2))| p1 == p2);
+        if !(cur_is_dom && new_is_ipv4 && same_port) {
+            s.public_addr = t.addr.clone();
+        }
+    }
+    update_port_mismatch_hint(s, dir);
+    refresh_invite_fields(s);
+    Some(t)
+}
+
+fn spawn_probe_tunnels(st: &Arc<Mutex<ServerState>>) {
+    let snapshot = st.lock().unwrap().chml.tunnels.clone();
+    if snapshot.is_empty() {
+        return;
+    }
+    let st2 = Arc::clone(st);
+    std::thread::spawn(move || {
+        let mut probed = snapshot;
+        chml::probe_tunnels_latency(&mut probed);
+        let mut s = st2.lock().unwrap();
+        for nt in probed {
+            if let Some(cur) = s.chml.tunnels.iter_mut().find(|x| x.name == nt.name) {
+                cur.ping_ms = nt.ping_ms;
+            }
+        }
+    });
+}
+
+fn apply_chml_tunnels(
+    st: &Arc<Mutex<ServerState>>,
+    auth_opt: Option<&chml::ChmlAuth>,
+    tunnels: Vec<chml::ChmlTunnel>,
+    status_text: String,
+    status_kind: &str,
+) {
+    let dir_s = st.lock().unwrap().server_dir.clone();
+    let dir = PathBuf::from(&dir_s);
+    {
+        let mut s = st.lock().unwrap();
+        s.chml.tunnels = tunnels;
+        s.chml.status_text = status_text;
+        s.chml.status_kind = status_kind.to_string();
+        if let Some(a) = auth_opt {
+            s.chml.logged_in = !a.jwt.is_empty() || !a.token.is_empty();
+            if !a.user.is_empty() {
+                s.chml.user = a.user.clone();
+            }
+            if !a.login_at.is_empty() {
+                s.chml.login_at = a.login_at.clone();
+            }
+            s.chml.has_token = !a.token.is_empty();
+        }
+        let wanted = s.chml.selected_tunnel.clone();
+        if let Some(t) = select_tunnel_in_state(&mut s, &wanted, &dir) {
+            let _ = t;
+        } else if let Some(pref) = chml::pick_preferred_addr(&s.chml.tunnels, &s.public_addr) {
+            s.public_addr = pref;
+            refresh_invite_fields(&mut s);
+        }
+    }
+    save_ui_cfg(st);
+    spawn_probe_tunnels(st);
+}
+
+fn start_frpc(st: &Arc<Mutex<ServerState>>, handles: &Arc<Mutex<RuntimeHandles>>) -> Result<(), String> {
+    let (dir, selected) = {
+        let s = st.lock().unwrap();
+        let t = s
+            .chml
+            .tunnels
+            .iter()
+            .find(|x| x.name == s.chml.selected_tunnel)
+            .cloned()
+            .or_else(|| s.chml.tunnels.first().cloned());
+        (PathBuf::from(&s.server_dir), t)
+    };
     let exe = dir.join("frpc.exe");
     let ini = dir.join("frpc.ini");
-    if !exe.is_file() || !ini.is_file() {
+    if !exe.is_file() {
+        let msg = "同目录未找到 frpc.exe（可点「安装 / 修复 frpc」自动安装）".to_string();
         if let Ok(mut s) = st.lock() {
-            s.msg = "同目录未找到 frpc.exe 与 frpc.ini".into();
+            s.msg = msg.clone();
         }
-        return;
+        return Err(msg);
+    }
+    if !ini.is_file() {
+        let auth = chml::load_auth(&dir);
+        if let Err(e) = chml::ensure_frpc_ini(&dir, &auth, selected.as_ref()) {
+            if let Ok(mut s) = st.lock() {
+                s.msg = e.clone();
+            }
+            return Err(e);
+        }
+    }
+    sync_toml_into_state(st);
+    if chml::is_chml_launcher_running() {
+        append_log(st, "[FRP] 提示：检测到 ChmlFrpLauncher 正在运行；如报隧道已存在请关闭启动器里的隧道或直接复用它");
     }
     let mut h = handles.lock().unwrap();
     if let Some(c) = h.frpc_child.as_mut() {
         if c.try_wait().ok().flatten().is_none() {
-            return;
+            return Ok(());
         }
     }
     match Command::new(&exe)
@@ -500,13 +669,102 @@ fn start_frpc(st: &Arc<Mutex<ServerState>>, handles: &Arc<Mutex<RuntimeHandles>>
                 s.frpc_running = true;
                 s.msg = "frpc 内网穿透已启动".into();
             }
+            append_log(st, "[FRP] 已启动 frpc（-c frpc.ini）");
+            Ok(())
         }
         Err(e) => {
+            let msg = format!("frpc 启动失败：{e}");
             if let Ok(mut s) = st.lock() {
-                s.msg = format!("frpc 启动失败：{e}");
+                s.msg = msg.clone();
             }
+            Err(msg)
         }
     }
+}
+
+fn one_click_host(st: &Arc<Mutex<ServerState>>, handles: &Arc<Mutex<RuntimeHandles>>) {
+    append_log(st, "一键开房：正在启动专服核心与穿透联动…");
+    let already = st.lock().unwrap().running;
+    if !already {
+        if let Err(e) = start_server_proc(st, handles) {
+            append_log(st, e.clone());
+            st.lock().unwrap().msg = e;
+            return;
+        }
+    }
+    let st2 = Arc::clone(st);
+    let h2 = Arc::clone(handles);
+    std::thread::spawn(move || {
+        let dir = PathBuf::from(&st2.lock().unwrap().server_dir);
+        let ctl_addr = st2.lock().unwrap().control_addr.clone();
+        for _ in 0..24 {
+            std::thread::sleep(Duration::from_millis(250));
+            let tok = ctl::read_control_token(&dir);
+            if !tok.is_empty() && ctl::call(&ctl_addr, &tok, json!({"cmd": "status"})).is_ok() {
+                break;
+            }
+        }
+        let launcher_up = chml::is_chml_launcher_running();
+        let port = st2.lock().unwrap().port;
+        if launcher_up {
+            append_log(&st2, "检测到 ChmlFrpLauncher 在运行：直接使用其隧道映射（不重复启动 frpc）");
+            if st2.lock().unwrap().chml.tunnels.is_empty() {
+                if let Ok((ts, _)) = chml::read_launcher_tunnels(port) {
+                    apply_chml_tunnels(
+                        &st2,
+                        None,
+                        ts.clone(),
+                        format!("已读取本机启动器 · UDP 隧道 {} 条", ts.len()),
+                        "ok",
+                    );
+                }
+            }
+        } else {
+            let empty_tunnels = st2.lock().unwrap().chml.tunnels.is_empty();
+            if empty_tunnels {
+                if let Ok((ts, ini_opt)) = chml::read_launcher_tunnels(port) {
+                    if let Some(ini) = ini_opt {
+                        if !dir.join("frpc.ini").is_file() {
+                            let _ = fs::write(dir.join("frpc.ini"), ini.as_bytes());
+                        }
+                    }
+                    apply_chml_tunnels(
+                        &st2,
+                        None,
+                        ts.clone(),
+                        format!("已从启动器导入 · UDP 隧道 {} 条", ts.len()),
+                        "ok",
+                    );
+                }
+            }
+            let selected = {
+                let s = st2.lock().unwrap();
+                s.chml
+                    .tunnels
+                    .iter()
+                    .find(|x| x.name == s.chml.selected_tunnel)
+                    .cloned()
+                    .or_else(|| s.chml.tunnels.first().cloned())
+            };
+            let auth = chml::load_auth(&dir);
+            let _ = chml::ensure_frpc_ini(&dir, &auth, selected.as_ref());
+            if let Err(e) = start_frpc(&st2, &h2) {
+                append_log(&st2, format!("一键开房提示：{e}"));
+            }
+        }
+        let mut s = st2.lock().unwrap();
+        s.chml.launcher_running = launcher_up;
+        refresh_invite_fields(&mut s);
+        if !s.public_addr.is_empty() {
+            s.auto_copy_seq = s.auto_copy_seq.saturating_add(1);
+            s.msg = format!("一键开房完成：{}（邀请命令已复制）", s.public_addr);
+            let pub_a = s.public_addr.clone();
+            drop(s);
+            append_log(&st2, format!("房间已开好 → {pub_a}（已触发复制邀请）"));
+        } else {
+            s.msg = format!("专服已上线（内网 {}；如需外网请在穿透页选隧道或填公网地址）", s.lan_addr);
+        }
+    });
 }
 
 fn stop_frpc(st: &Arc<Mutex<ServerState>>, handles: &Arc<Mutex<RuntimeHandles>>) {
@@ -538,7 +796,9 @@ fn spawn_background_loops(st: Arc<Mutex<ServerState>>, handles: Arc<Mutex<Runtim
         let brand = sysinfo::read_cpu_brand();
         let mut prev_cpu = sysinfo::sample_cpu_times();
         std::thread::sleep(Duration::from_millis(250));
+        let mut loop_tick: u32 = 0;
         loop {
+            loop_tick = loop_tick.wrapping_add(1);
             let (snap, next_cpu) = sysinfo::collect_snapshot(&brand, prev_cpu);
             prev_cpu = next_cpu;
 
@@ -546,6 +806,11 @@ fn spawn_background_loops(st: Arc<Mutex<ServerState>>, handles: Arc<Mutex<Runtim
             let (dir_s, ctl_addr, want_run, auto_rst) = {
                 let s = st1.lock().unwrap();
                 (s.server_dir.clone(), s.control_addr.clone(), s.want_running, s.auto_restart)
+            };
+            let launcher_up = if loop_tick % 5 == 1 {
+                Some(chml::is_chml_launcher_running())
+            } else {
+                None
             };
 
             let mut child_alive = false;
@@ -596,6 +861,14 @@ fn spawn_background_loops(st: Arc<Mutex<ServerState>>, handles: Arc<Mutex<Runtim
                 s.hw = Some(snap);
                 s.running = online;
                 s.frpc_running = frpc_alive;
+                if let Some(up) = launcher_up {
+                    s.chml.launcher_running = up;
+                }
+                if !dir_s.is_empty() {
+                    let dp = Path::new(&dir_s);
+                    s.has_frpc_exe = dp.join("frpc.exe").is_file();
+                    s.has_frpc = s.has_frpc_exe && dp.join("frpc.ini").is_file();
+                }
                 if let Some(ref st_val) = status_res {
                     s.players_count = st_val.get("players").and_then(Value::as_u64).unwrap_or(0) as usize;
                     s.max_players = st_val.get("max_players").and_then(Value::as_u64).unwrap_or(32) as u32;
@@ -782,11 +1055,384 @@ fn handle_cmd(
                 }
             }
         }
+        "oneClickHost" => one_click_host(st, handles),
         "toggleFrpc" => {
             if st.lock().unwrap().frpc_running {
                 stop_frpc(st, handles);
             } else {
-                start_frpc(st, handles);
+                let st2 = Arc::clone(st);
+                let h2 = Arc::clone(handles);
+                std::thread::spawn(move || {
+                    let _ = start_frpc(&st2, &h2);
+                });
+            }
+        }
+        "chmlReadLogin" => {
+            let st2 = Arc::clone(st);
+            std::thread::spawn(move || {
+                let (dir, port) = {
+                    let mut s = st2.lock().unwrap();
+                    s.chml.status_text = "正在读取浏览器或本机登录状态…".into();
+                    s.chml.status_kind = "idle".into();
+                    (PathBuf::from(&s.server_dir), s.port)
+                };
+                match chml::read_or_renew_login(&dir, port, true) {
+                    Ok((auth, ts)) => {
+                        let cnt = ts.len();
+                        let who = if auth.user.is_empty() { "已登录".to_string() } else { auth.user.clone() };
+                        apply_chml_tunnels(
+                            &st2,
+                            Some(&auth),
+                            ts,
+                            format!("{who} · UDP 隧道 {cnt} 条"),
+                            "ok",
+                        );
+                        append_log(&st2, format!("ChmlFrp 账号已连通（{who}），读到 {cnt} 条 UDP 隧道"));
+                        st2.lock().unwrap().msg = format!("ChmlFrp 登录成功（{who}），已载入 {cnt} 条 UDP 隧道");
+                    }
+                    Err(e) => {
+                        let mut s = st2.lock().unwrap();
+                        s.chml.status_text = e.clone();
+                        s.chml.status_kind = "bad".into();
+                        s.msg = e.clone();
+                        drop(s);
+                        append_log(&st2, format!("读取 ChmlFrp 登录失败：{e}"));
+                    }
+                }
+            });
+        }
+        "chmlOpenLogin" => {
+            let dir = PathBuf::from(&st.lock().unwrap().server_dir);
+            match chml::open_login_browser(&dir) {
+                Ok(m) => {
+                    append_log(st, m.clone());
+                    st.lock().unwrap().msg = m;
+                }
+                Err(e) => st.lock().unwrap().msg = e,
+            }
+        }
+        "chmlOpenPanel" => {
+            chml::open_panel_page();
+            st.lock().unwrap().msg = "已打开 ChmlFrp 面板个人信息页（可复制面板 Token 粘贴回来）".into();
+        }
+        "chmlBindToken" => {
+            let tk = value.trim().to_string();
+            if tk.is_empty() {
+                st.lock().unwrap().msg = "请先粘贴 ChmlFrp 面板 Token（面板 → 个人信息 → Token）".into();
+                return;
+            }
+            let st2 = Arc::clone(st);
+            std::thread::spawn(move || {
+                let (dir, port) = {
+                    let mut s = st2.lock().unwrap();
+                    s.chml.status_text = "正在校验面板 Token…".into();
+                    s.chml.status_kind = "idle".into();
+                    (PathBuf::from(&s.server_dir), s.port)
+                };
+                match chml::fetch_tunnels_token(&tk, port) {
+                    Ok(ts) => {
+                        let mut auth = chml::load_auth(&dir);
+                        auth.token = tk;
+                        if auth.login_at.is_empty() {
+                            auth.login_at = sixm_pro_core::epoch_millis_stamp();
+                        }
+                        chml::save_auth(&dir, &auth);
+                        let cnt = ts.len();
+                        apply_chml_tunnels(
+                            &st2,
+                            Some(&auth),
+                            ts,
+                            format!("Token 已绑定 · UDP 隧道 {cnt} 条"),
+                            "ok",
+                        );
+                        append_log(&st2, format!("ChmlFrp Token 绑定成功，读到 {cnt} 条 UDP 隧道"));
+                        st2.lock().unwrap().msg = format!("面板 Token 绑定成功，读到 {cnt} 条 UDP 隧道");
+                    }
+                    Err(e) => {
+                        let mut s = st2.lock().unwrap();
+                        s.chml.status_text = format!("Token 绑定失败：{e}");
+                        s.chml.status_kind = "bad".into();
+                        s.msg = format!("Token 绑定失败：{e}");
+                    }
+                }
+            });
+        }
+        "chmlLogout" => {
+            let dir = PathBuf::from(&st.lock().unwrap().server_dir);
+            chml::drop_auth(&dir);
+            {
+                let mut s = st.lock().unwrap();
+                s.chml.logged_in = false;
+                s.chml.has_token = false;
+                s.chml.user.clear();
+                s.chml.login_at.clear();
+                s.chml.tunnels.clear();
+                s.chml.status_text = "已退出登录并清除本机 auth.json".into();
+                s.chml.status_kind = "idle".into();
+                s.msg = "已退出 ChmlFrp 登录状态".into();
+            }
+            append_log(st, "已清除本机 ChmlFrp auth.json 登录状态");
+        }
+        "chmlRefreshTunnels" => {
+            let st2 = Arc::clone(st);
+            std::thread::spawn(move || {
+                let (dir, port) = {
+                    let s = st2.lock().unwrap();
+                    (PathBuf::from(&s.server_dir), s.port)
+                };
+                match chml::read_or_renew_login(&dir, port, false) {
+                    Ok((auth, ts)) => {
+                        let cnt = ts.len();
+                        let label = if !auth.user.is_empty() {
+                            format!("{} · UDP 隧道 {cnt} 条", auth.user)
+                        } else {
+                            format!("已连接 · UDP 隧道 {cnt} 条")
+                        };
+                        apply_chml_tunnels(&st2, Some(&auth), ts, label, "ok");
+                        st2.lock().unwrap().msg = format!("已刷新 {cnt} 条 UDP 隧道并重测延迟");
+                    }
+                    Err(err_api) => match chml::read_launcher_tunnels(port) {
+                        Ok((ts, _)) => {
+                            let cnt = ts.len();
+                            apply_chml_tunnels(
+                                &st2,
+                                None,
+                                ts,
+                                format!("本机启动器 · UDP 隧道 {cnt} 条"),
+                                "ok",
+                            );
+                            st2.lock().unwrap().msg = format!("已从本机启动器刷新 {cnt} 条隧道");
+                        }
+                        Err(_) => {
+                            let mut s = st2.lock().unwrap();
+                            s.chml.status_text = err_api.clone();
+                            s.chml.status_kind = "warn".into();
+                            s.msg = err_api;
+                        }
+                    },
+                }
+            });
+        }
+        "chmlUseTunnel" => {
+            let name = value.trim().to_string();
+            let dir = PathBuf::from(&st.lock().unwrap().server_dir);
+            let picked = {
+                let mut s = st.lock().unwrap();
+                let t = select_tunnel_in_state(&mut s, &name, &dir);
+                if let Some(ref tu) = t {
+                    s.msg = if tu.port_match {
+                        format!("已选用隧道「{}」→ {}", tu.name, tu.addr)
+                    } else {
+                        format!("已选用「{}」→ {}（注意：本地端口 {} ≠ 服务器 {}，可点对齐端口）", tu.name, tu.addr, tu.local_port, s.port)
+                    };
+                }
+                t
+            };
+            save_ui_cfg(st);
+            if let Some(tu) = picked {
+                append_log(st, format!("切换使用隧道「{}」→ {}", tu.name, tu.addr));
+                let st2 = Arc::clone(st);
+                std::thread::spawn(move || {
+                    let auth = chml::load_auth(&dir);
+                    if !auth.token.is_empty() && !tu.is_local {
+                        if let Err(e) = chml::ensure_frpc_ini(&dir, &auth, Some(&tu)) {
+                            append_log(&st2, format!("更新 frpc.ini 提示：{e}"));
+                        } else {
+                            sync_toml_into_state(&st2);
+                        }
+                    }
+                });
+            }
+        }
+        "chmlCreateTunnel" => {
+            let v: Value = serde_json::from_str(value).unwrap_or(Value::Null);
+            let name = v.get("name").and_then(Value::as_str).unwrap_or("sixm-room").trim().to_string();
+            let node = v.get("node").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            let rp = v.get("remotePort").and_then(Value::as_u64).unwrap_or(0) as u16;
+            if rp == 0 {
+                st.lock().unwrap().msg = "外网端口请填写 10000–65535 之间的数字".into();
+                return;
+            }
+            let st2 = Arc::clone(st);
+            std::thread::spawn(move || {
+                let (dir, port) = {
+                    let s = st2.lock().unwrap();
+                    (PathBuf::from(&s.server_dir), s.port)
+                };
+                let auth = chml::load_auth(&dir);
+                match chml::create_udp_tunnel(&auth.token, &name, &node, port, rp) {
+                    Ok(()) => {
+                        append_log(&st2, format!("已新建 UDP 隧道：{name}（节点 {node}，本机 {port} → 外网 {rp}）"));
+                        if let Ok(ts) = chml::fetch_tunnels_token(&auth.token, port) {
+                            {
+                                let mut s = st2.lock().unwrap();
+                                s.chml.selected_tunnel = name.clone();
+                                s.chml.selected_node = node;
+                            }
+                            apply_chml_tunnels(&st2, Some(&auth), ts, format!("已新建隧道「{name}」"), "ok");
+                            st2.lock().unwrap().msg = format!("UDP 隧道「{name}」创建成功并已自动应用");
+                        }
+                    }
+                    Err(e) => {
+                        append_log(&st2, format!("新建隧道失败：{e}"));
+                        st2.lock().unwrap().msg = format!("新建隧道失败：{e}");
+                    }
+                }
+            });
+        }
+        "chmlPingNodes" => {
+            if st.lock().unwrap().chml.testing_nodes {
+                return;
+            }
+            let st2 = Arc::clone(st);
+            std::thread::spawn(move || {
+                let (dir, tunnels) = {
+                    let mut s = st2.lock().unwrap();
+                    s.chml.testing_nodes = true;
+                    s.msg = "正在拉取 ChmlFrp 全节点表并并发测速…".into();
+                    (PathBuf::from(&s.server_dir), s.chml.tunnels.clone())
+                };
+                let auth = chml::load_auth(&dir);
+                match chml::fetch_nodes_and_ping(&auth, &tunnels) {
+                    Ok(nodes) => {
+                        let cnt = nodes.len();
+                        let tested = nodes.iter().filter(|n| n.ping_ms.is_some()).count();
+                        let mut s = st2.lock().unwrap();
+                        s.chml.nodes = nodes;
+                        s.chml.testing_nodes = false;
+                        s.msg = format!("节点表加载 {cnt} 个（其中 {tested} 个完成实测延迟）");
+                        drop(s);
+                        append_log(&st2, format!("ChmlFrp 节点测速完成：{cnt} 个节点，{tested} 个有延迟数据"));
+                    }
+                    Err(e) => {
+                        let mut s = st2.lock().unwrap();
+                        s.chml.testing_nodes = false;
+                        s.msg = format!("节点测速失败：{e}");
+                    }
+                }
+            });
+        }
+        "chmlInstallFrpc" => {
+            if st.lock().unwrap().chml.installing_frpc {
+                return;
+            }
+            let st2 = Arc::clone(st);
+            std::thread::spawn(move || {
+                let dir = {
+                    let mut s = st2.lock().unwrap();
+                    s.chml.installing_frpc = true;
+                    s.msg = "正在下载官方 frpc 0.51.2（通过国内镜像加速）…".into();
+                    PathBuf::from(&s.server_dir)
+                };
+                append_log(&st2, "开始安装官方 frp 0.51.2 frpc.exe…");
+                match chml::install_frpc_exe(&dir) {
+                    Ok(ok) => {
+                        sync_toml_into_state(&st2);
+                        let mut s = st2.lock().unwrap();
+                        s.chml.installing_frpc = false;
+                        s.msg = ok.clone();
+                        drop(s);
+                        append_log(&st2, ok);
+                    }
+                    Err(e) => {
+                        let mut s = st2.lock().unwrap();
+                        s.chml.installing_frpc = false;
+                        s.msg = format!("安装 frpc 失败：{e}");
+                        drop(s);
+                        append_log(&st2, format!("安装 frpc 失败：{e}"));
+                    }
+                }
+            });
+        }
+        "chmlAlignPort" => {
+            let (dir, target_port, was_running, tunnel_name) = {
+                let s = st.lock().unwrap();
+                let lp = s
+                    .chml
+                    .tunnels
+                    .iter()
+                    .find(|t| t.name == s.chml.selected_tunnel)
+                    .or_else(|| s.chml.tunnels.first())
+                    .map(|t| t.local_port)
+                    .filter(|&p| p > 0)
+                    .or_else(|| chml::frpc_ini_local_port(Path::new(&s.server_dir)))
+                    .unwrap_or(0);
+                (PathBuf::from(&s.server_dir), lp, s.running, s.chml.selected_tunnel.clone())
+            };
+            if target_port == 0 {
+                st.lock().unwrap().msg = "当前没有可对齐的隧道本地端口".into();
+                return;
+            }
+            let toml_path = dir.join("server.toml");
+            if toml_path.is_file() {
+                let mut doc = ctl::TomlDoc::load(&toml_path);
+                doc.set_top_raw("bind", &format!("\"0.0.0.0:{target_port}\""));
+                let _ = doc.save(&toml_path);
+            }
+            sync_toml_into_state(st);
+            {
+                let mut s = st.lock().unwrap();
+                let _ = select_tunnel_in_state(&mut s, &tunnel_name, &dir);
+            }
+            save_ui_cfg(st);
+            if was_running {
+                stop_server_proc(st, handles);
+                std::thread::sleep(Duration::from_millis(350));
+                let _ = start_server_proc(st, handles);
+            }
+            let msg = format!("已将服务器 UDP 端口对齐到隧道本地端口 {target_port}");
+            append_log(st, msg.clone());
+            st.lock().unwrap().msg = msg;
+        }
+        "chmlImportLauncher" => {
+            let (dir, port) = {
+                let s = st.lock().unwrap();
+                (PathBuf::from(&s.server_dir), s.port)
+            };
+            match chml::read_launcher_tunnels(port) {
+                Ok((ts, ini_opt)) => {
+                    if let Some(ini) = ini_opt {
+                        let _ = fs::write(dir.join("frpc.ini"), ini.as_bytes());
+                    }
+                    sync_toml_into_state(st);
+                    let cnt = ts.len();
+                    apply_chml_tunnels(
+                        st,
+                        None,
+                        ts,
+                        format!("已导入启动器配置 · {cnt} 条隧道"),
+                        "ok",
+                    );
+                    append_log(st, format!("已从 ChmlFrpLauncher 导入 {cnt} 条隧道并生成 frpc.ini"));
+                    st.lock().unwrap().msg = format!("已从 ChmlFrpLauncher 导入 {cnt} 条隧道");
+                }
+                Err(e) => st.lock().unwrap().msg = e,
+            }
+        }
+        "chmlPasteIni" => {
+            let (dir, port) = {
+                let s = st.lock().unwrap();
+                (PathBuf::from(&s.server_dir), s.port)
+            };
+            match chml::apply_pasted_ini(&dir, value, port) {
+                Ok(res) => {
+                    {
+                        let mut s = st.lock().unwrap();
+                        s.public_addr = res.addr.clone();
+                        refresh_invite_fields(&mut s);
+                        s.msg = if res.port_mismatch {
+                            format!("已解析地址 {}（注意：本地端口 {} 与服务器 {} 不一致）", res.addr, res.local_port, port)
+                        } else if res.wrote_ini {
+                            format!("已写入 frpc.ini 并更新公网地址 → {}", res.addr)
+                        } else {
+                            format!("已更新公网地址 → {}", res.addr)
+                        };
+                    }
+                    sync_toml_into_state(st);
+                    save_ui_cfg(st);
+                    append_log(st, format!("解析穿透配置成功 → 公网 {}", res.addr));
+                }
+                Err(e) => st.lock().unwrap().msg = e,
             }
         }
         "toggleAutoRestart" => {
@@ -1027,6 +1673,8 @@ fn main() {
     initial.public_addr = cfg.public_addr;
     initial.auto_restart = cfg.auto_restart;
     initial.auto_beacon = cfg.auto_beacon;
+    initial.chml.selected_tunnel = cfg.selected_tunnel;
+    initial.chml.selected_node = cfg.chml_node;
 
     let brand = sysinfo::read_cpu_brand();
     let (hw, _) = sysinfo::collect_snapshot(&brand, sysinfo::sample_cpu_times());
@@ -1040,6 +1688,34 @@ fn main() {
     }));
 
     sync_toml_into_state(&st);
+    {
+        let st_chml = Arc::clone(&st);
+        std::thread::spawn(move || {
+            let (dir, port) = {
+                let s = st_chml.lock().unwrap();
+                (PathBuf::from(&s.server_dir), s.port)
+            };
+            let auth = chml::load_auth(&dir);
+            if !auth.jwt.is_empty() || !auth.refresh.is_empty() || !auth.token.is_empty() {
+                match chml::read_or_renew_login(&dir, port, false) {
+                    Ok((a, ts)) => {
+                        let cnt = ts.len();
+                        let label = if !a.user.is_empty() {
+                            format!("已恢复登录 ({}) · UDP 隧道 {cnt} 条", a.user)
+                        } else {
+                            format!("已绑定 Token · UDP 隧道 {cnt} 条")
+                        };
+                        apply_chml_tunnels(&st_chml, Some(&a), ts, label, "ok");
+                    }
+                    Err(e) => {
+                        let mut s = st_chml.lock().unwrap();
+                        s.chml.status_text = format!("登录票需续期或重读：{e}");
+                        s.chml.status_kind = "warn".into();
+                    }
+                }
+            }
+        });
+    }
     spawn_background_loops(Arc::clone(&st), Arc::clone(&handles));
     check_updates(&st, false);
 
