@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+#![recursion_limit = "256"]
 
 //! SixM Pro 客户端（独立联机启动与注入终端）
 //!
@@ -11,14 +12,19 @@ mod runner;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sixm_pro_core::easytier::{EasyTierManager, EtStatus, CLIENT_FORWARD_PORT};
 use sixm_pro_core::lan_beacon::{self, DiscoveredLanRoom};
+use sixm_pro_core::smart_proxy::{ProxyRouteConfig, ProxyStatus, SmartProxy, DEFAULT_PROXY_LISTEN};
 use sixm_pro_core::{firewall, room, sysinfo, updater, window};
 use std::collections::HashMap;
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 include!(concat!(env!("OUT_DIR"), "/embedded_assets.rs"));
 
@@ -85,6 +91,38 @@ struct ClientState {
     remote_self_url: String,
     cpu_brand: String,
     ram_total_mb: u64,
+    et_status: EtStatus,
+    et_installing: bool,
+    proxy_status: ProxyStatus,
+    sibling_hosts: Vec<runner::SiblingHost>,
+}
+
+struct ClientRuntime {
+    et: Arc<EasyTierManager>,
+    proxy: Mutex<Option<SmartProxy>>,
+}
+
+impl ClientRuntime {
+    fn new(et_dir: PathBuf) -> Self {
+        let et = Arc::new(EasyTierManager::new(et_dir, false));
+        Self {
+            et,
+            proxy: Mutex::new(None),
+        }
+    }
+
+    fn stop_proxy(&self) {
+        if let Ok(mut g) = self.proxy.lock() {
+            if let Some(mut p) = g.take() {
+                p.stop();
+            }
+        }
+    }
+
+    fn stop_all(&self) {
+        self.stop_proxy();
+        self.et.stop();
+    }
 }
 
 impl Default for ClientState {
@@ -127,6 +165,10 @@ impl Default for ClientState {
             remote_self_url: String::new(),
             cpu_brand: String::new(),
             ram_total_mb: 0,
+            et_status: EtStatus::default(),
+            et_installing: false,
+            proxy_status: ProxyStatus::default(),
+            sibling_hosts: Vec::new(),
         }
     }
 }
@@ -174,6 +216,10 @@ impl ClientState {
             "selfUpdateAvailable": self_upd,
             "cpuBrand": self.cpu_brand,
             "ramTotalMb": self.ram_total_mb,
+            "etStatus": self.et_status,
+            "etInstalling": self.et_installing,
+            "proxyStatus": self.proxy_status,
+            "siblingHosts": self.sibling_hosts,
         })
     }
 }
@@ -400,6 +446,7 @@ fn refresh(st: &Arc<Mutex<ClientState>>, lan_cache: &Arc<Mutex<Vec<DiscoveredLan
     .display()
     .to_string();
 
+    let siblings = runner::scan_sibling_hosts(&root);
     let launcher_source = {
         let custom = st.lock().unwrap().custom_launcher.clone();
         let custom_p = PathBuf::from(&custom);
@@ -423,6 +470,7 @@ fn refresh(st: &Arc<Mutex<ClientState>>, lan_cache: &Arc<Mutex<Vec<DiscoveredLan
         s.game = game;
         s.running = running;
         s.launcher_source = launcher_source;
+        s.sibling_hosts = siblings;
         s.lan_rooms = lan_rooms;
         if s.cache_dir != cache_dir
             || s.online_save_dir != online_save_dir
@@ -686,7 +734,157 @@ fn start_self_update(st: &Arc<Mutex<ClientState>>, lan_cache: &Arc<Mutex<Vec<Dis
     });
 }
 
-fn do_join(st: &Arc<Mutex<ClientState>>) -> bool {
+fn client_et_hints(root: &Path) -> Vec<PathBuf> {
+    let mut hints = Vec::new();
+    if !root.as_os_str().is_empty() {
+        hints.push(root.join("easytier"));
+    }
+    hints.push(PathBuf::from(r"D:\BaiduNetdiskDownload\GTA6.CYBERLEEK\Larp\easytier"));
+    hints
+}
+
+fn prepare_multipath_target(
+    raw: &str,
+    pw_override: Option<&str>,
+    rt: &Arc<ClientRuntime>,
+    st: &Arc<Mutex<ClientState>>,
+    listen_bind: &str,
+) -> Result<(String, Option<String>, String), String> {
+    let spec = room::parse_room_spec(raw)?;
+    let pw = pw_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or(spec.password.clone());
+
+    if !spec.is_multipath() {
+        rt.stop_proxy();
+        if let Ok(mut s) = st.lock() {
+            s.proxy_status = ProxyStatus::default();
+        }
+        let target = spec
+            .primary
+            .or(spec.lan)
+            .ok_or_else(|| "未解析出房间地址".to_string())?;
+        return Ok((target.clone(), pw, format!("直连 {target}")));
+    }
+
+    let root_s = st.lock().unwrap().root.clone();
+    let hints = client_et_hints(Path::new(&root_s));
+    let mut routes: Vec<ProxyRouteConfig> = Vec::new();
+
+    if let Some(ref lan) = spec.lan {
+        routes.push(ProxyRouteConfig {
+            kind: "lan".into(),
+            label: "局域网直连".into(),
+            target: lan.clone(),
+        });
+    }
+
+    if let Some(ref et_spec) = spec.et {
+        {
+            let mut s = st.lock().unwrap();
+            s.et_installing = true;
+            s.msg = "正在拉起 EasyTier 免驱 P2P 组网（低延迟直连）…".into();
+        }
+        match rt.et.start_join(et_spec, &hints) {
+            Ok(et_st) => {
+                if let Ok(mut s) = st.lock() {
+                    s.et_status = et_st;
+                    s.et_installing = false;
+                }
+                routes.push(ProxyRouteConfig {
+                    kind: "p2p".into(),
+                    label: "EasyTier P2P".into(),
+                    target: format!("127.0.0.1:{CLIENT_FORWARD_PORT}"),
+                });
+            }
+            Err(e) => {
+                if let Ok(mut s) = st.lock() {
+                    s.et_installing = false;
+                }
+                append_log(st, format!("[P2P] 拉起失败，保留其余路线：{e}"));
+                if routes.is_empty() && spec.primary.is_none() {
+                    return Err(format!("EasyTier P2P 启动失败：{e}"));
+                }
+            }
+        }
+    }
+
+    if let Some(ref primary) = spec.primary {
+        routes.push(ProxyRouteConfig {
+            kind: "frp".into(),
+            label: "公网 / 穿透".into(),
+            target: primary.clone(),
+        });
+    }
+
+    if routes.is_empty() {
+        return Err("没有可用的联机路线".into());
+    }
+
+    // 停掉上一代代理再启动新版路线
+    rt.stop_proxy();
+    let proxy = SmartProxy::start(listen_bind, routes, Duration::from_secs(3), 900)?;
+    let listen = proxy.listen_addr();
+    let status = proxy.status();
+    let note = if let Some(ms) = status.active_rtt_ms {
+        format!("智能多路就绪（首选 {} · {}ms）", status.active_label, ms)
+    } else {
+        format!("智能多路就绪（首选 {}）", status.active_label)
+    };
+    {
+        let mut g = rt.proxy.lock().unwrap();
+        *g = Some(proxy);
+    }
+    if let Ok(mut s) = st.lock() {
+        s.proxy_status = status;
+    }
+    append_log(st, format!("[多路引擎] {note}，本地入口 {listen}"));
+    Ok((listen, pw, note))
+}
+
+fn spawn_bridge_listener(rt: Arc<ClientRuntime>, st: Arc<Mutex<ClientState>>) {
+    std::thread::spawn(move || {
+        let Ok(listener) = TcpListener::bind("127.0.0.1:30128") else {
+            append_log(&st, "[桥接] 127.0.0.1:30128 端口已被占用，游戏内 INSERT 桥接未启用");
+            return;
+        };
+        for stream in listener.incoming().flatten() {
+            let rt2 = Arc::clone(&rt);
+            let st2 = Arc::clone(&st);
+            std::thread::spawn(move || {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+                let mut reader = BufReader::new(&stream);
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+                    return;
+                }
+                let req: Value = serde_json::from_str(line.trim()).unwrap_or(Value::Null);
+                let raw = req.get("raw").and_then(Value::as_str).unwrap_or("");
+                let pw_in = req.get("password").and_then(Value::as_str);
+                let resp = match prepare_multipath_target(raw, pw_in, &rt2, &st2, DEFAULT_PROXY_LISTEN) {
+                    Ok((addr, pw, note)) => json!({
+                        "ok": true,
+                        "addr": addr,
+                        "password": pw.unwrap_or_default(),
+                        "note": note,
+                    }),
+                    Err(e) => json!({
+                        "ok": false,
+                        "error": e,
+                    }),
+                };
+                let mut writer = stream;
+                let _ = writeln!(writer, "{resp}");
+                let _ = writer.flush();
+            });
+        }
+    });
+}
+
+fn do_join(st: &Arc<Mutex<ClientState>>, rt: &Arc<ClientRuntime>) -> bool {
     let (root_s, raw_room, running, own_pid) = {
         let s = st.lock().unwrap();
         (
@@ -703,7 +901,21 @@ fn do_join(st: &Arc<Mutex<ClientState>>) -> bool {
         }
         return false;
     }
-    let (addr, password) = match room::parse_room_target(&raw_room) {
+    if room::parse_room_spec(&raw_room).is_err() {
+        if let Err(e) = room::parse_room_spec(&raw_room) {
+            if let Ok(mut s) = st.lock() {
+                s.msg = e;
+            }
+            return false;
+        }
+    }
+    if !running {
+        if let Ok(mut s) = st.lock() {
+            s.msg = "游戏未运行：请直接点「一键启动并进房」".into();
+        }
+        return false;
+    }
+    let (addr, password, route_note) = match prepare_multipath_target(&raw_room, None, rt, st, DEFAULT_PROXY_LISTEN) {
         Ok(v) => v,
         Err(e) => {
             if let Ok(mut s) = st.lock() {
@@ -712,14 +924,8 @@ fn do_join(st: &Arc<Mutex<ClientState>>) -> bool {
             return false;
         }
     };
-    if !running {
-        if let Ok(mut s) = st.lock() {
-            s.msg = "游戏未运行：请直接点「启动并加入」".into();
-        }
-        return false;
-    }
     if own_pid.is_none() && password.is_some() {
-        let msg = "这一局不是由本助手拉起的，带密码进房需要控制通道，请点「启动并加入」重开一局".to_string();
+        let msg = "这一局不是由本助手拉起的，带密码进房需要控制通道，请点「一键启动并进房」重开一局".to_string();
         append_log(st, msg.clone());
         if let Ok(mut s) = st.lock() {
             s.msg = msg;
@@ -742,19 +948,24 @@ fn do_join(st: &Arc<Mutex<ClientState>>) -> bool {
             return false;
         }
     }
-    let entry = match password {
-        Some(ref pw) => format!("{addr} {pw}"),
-        None => addr.clone(),
+    let trimmed_raw = raw_room.trim().to_string();
+    let entry = if trimmed_raw.to_ascii_lowercase().starts_with("sixm://") {
+        trimmed_raw
+    } else {
+        match password {
+            Some(ref pw) => format!("{addr} {pw}"),
+            None => addr.clone(),
+        }
     };
     {
         let mut s = st.lock().unwrap();
         s.history.retain(|h| h != &entry);
         s.history.insert(0, entry);
         s.history.truncate(8);
-        s.msg = format!("已发送进房指令 connect {addr}（游戏画面淡入后自动连入）");
+        s.msg = format!("{route_note} → 已下发 connect {addr}（游戏淡入后自动连入）");
     }
     save_config(st);
-    append_log(st, format!("发送进房指令 connect {addr}"));
+    append_log(st, format!("发送进房指令 connect {addr}（{route_note}）"));
     true
 }
 
@@ -1012,6 +1223,7 @@ fn handle_cmd(
     value: &str,
     st: &Arc<Mutex<ClientState>>,
     lan_cache: &Arc<Mutex<Vec<DiscoveredLanRoom>>>,
+    rt: &Arc<ClientRuntime>,
 ) {
     match cmd {
         "pick" => {
@@ -1081,27 +1293,83 @@ fn handle_cmd(
                 }
             }
         },
+        "switchRoot" => {
+            let p = PathBuf::from(value.trim());
+            if runner::detect_host(&p).is_some() {
+                set_root(st, lan_cache, p);
+                scan_paths(st);
+            } else {
+                st.lock().unwrap().msg = format!("{} 不是有效的宿主目录", value.trim());
+            }
+        }
+        "etInstall" => {
+            if st.lock().unwrap().et_installing {
+                return;
+            }
+            let st2 = Arc::clone(st);
+            let rt2 = Arc::clone(rt);
+            std::thread::spawn(move || {
+                let hints = client_et_hints(Path::new(&st2.lock().unwrap().root));
+                {
+                    let mut s = st2.lock().unwrap();
+                    s.et_installing = true;
+                    s.msg = "正在准备 EasyTier 免驱 P2P 组件…".into();
+                }
+                match rt2.et.ensure_installed(&hints) {
+                    Ok(ok) => {
+                        append_log(&st2, format!("[P2P] {ok}"));
+                        let mut s = st2.lock().unwrap();
+                        s.et_status = rt2.et.status();
+                        s.et_installing = false;
+                        s.msg = ok;
+                    }
+                    Err(e) => {
+                        append_log(&st2, format!("[P2P] 准备失败：{e}"));
+                        let mut s = st2.lock().unwrap();
+                        s.et_installing = false;
+                        s.msg = e;
+                    }
+                }
+            });
+        }
+        "stopProxy" => {
+            rt.stop_all();
+            let mut s = st.lock().unwrap();
+            s.proxy_status = ProxyStatus::default();
+            s.et_status = rt.et.status();
+            s.msg = "已断开多路代理与 P2P 组网".into();
+        }
         "install" => check_updates(st, lan_cache, true),
         "checkUpdate" => check_updates(st, lan_cache, false),
         "selfUpdate" => start_self_update(st, lan_cache),
         "launch" => launch_game(st, lan_cache),
         "join" => {
-            do_join(st);
+            let st2 = Arc::clone(st);
+            let rt2 = Arc::clone(rt);
+            std::thread::spawn(move || {
+                let _ = do_join(&st2, &rt2);
+            });
         }
         "launchJoin" => {
             let raw_room = st.lock().unwrap().room.clone();
-            if let Ok((addr, None)) = room::parse_room_target(&raw_room) {
-                let _ = isolate::write_pending_join(&addr);
-            }
+            let rt_pre = Arc::clone(rt);
+            let st_pre = Arc::clone(st);
+            std::thread::spawn(move || {
+                let resolved_opt = prepare_multipath_target(&raw_room, None, &rt_pre, &st_pre, DEFAULT_PROXY_LISTEN).ok();
+                if let Some((ref addr, None, _)) = resolved_opt {
+                    let _ = isolate::write_pending_join(addr);
+                }
+            });
             launch_game(st, lan_cache);
             let st2 = Arc::clone(st);
+            let rt2 = Arc::clone(rt);
             std::thread::spawn(move || {
                 for _ in 0..160 {
                     std::thread::sleep(std::time::Duration::from_millis(500));
                     runner::invalidate_proc_cache();
                     if runner::any_host_running().is_some() {
                         std::thread::sleep(std::time::Duration::from_secs(5));
-                        do_join(&st2);
+                        do_join(&st2, &rt2);
                         return;
                     }
                 }
@@ -1370,10 +1638,46 @@ fn main() {
     scan_paths(&st);
     check_updates(&st, &lan_cache, false);
 
+    let et_dir = config_path().with_file_name("easytier");
+    let rt = Arc::new(ClientRuntime::new(et_dir));
+    rt.et.try_seed_from_sibling_dirs(&client_et_hints(Path::new(&cfg.root)));
+    {
+        let mut s = st.lock().unwrap();
+        s.et_status = rt.et.status();
+    }
+    spawn_bridge_listener(Arc::clone(&rt), Arc::clone(&st));
+    {
+        let st_et = Arc::clone(&st);
+        let rt_et = Arc::clone(&rt);
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(3));
+            let ps = rt_et
+                .proxy
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(SmartProxy::status))
+                .unwrap_or_default();
+            let es = if rt_et.et.is_running() {
+                Some(rt_et.et.status())
+            } else {
+                None
+            };
+            if let Ok(mut s) = st_et.lock() {
+                s.proxy_status = ps;
+                if let Some(e) = es {
+                    s.et_status = e;
+                }
+            }
+        });
+    }
+
     let st_cmd = Arc::clone(&st);
     let lan_cmd = Arc::clone(&lan_cache);
+    let rt_cmd = Arc::clone(&rt);
     let st_pull = Arc::clone(&st);
     let lan_pull = Arc::clone(&lan_cache);
+    let rt_pull = Arc::clone(&rt);
+    let rt_close = Arc::clone(&rt);
 
     window::run_frameless_app(
         window::WindowSpec {
@@ -1384,12 +1688,21 @@ fn main() {
             min_width: 900.0,
             min_height: 640.0,
         },
-        move |cmd, val| handle_cmd(cmd, val, &st_cmd, &lan_cmd),
+        move |cmd, val| handle_cmd(cmd, val, &st_cmd, &lan_cmd, &rt_cmd),
         move || {
             refresh(&st_pull, &lan_pull);
+            if let Ok(mut s) = st_pull.lock() {
+                if let Ok(g) = rt_pull.proxy.lock() {
+                    if let Some(p) = g.as_ref() {
+                        s.proxy_status = p.status();
+                    }
+                }
+            }
             st_pull.lock().unwrap().to_json().to_string()
         },
-        move || {},
+        move || {
+            rt_close.stop_all();
+        },
     );
 }
 
@@ -1405,6 +1718,7 @@ mod tests {
         let mods_root = dir.join("mods-data");
         std::env::set_var("SIXM_PRO_MODS_ROOT", &mods_root);
 
+        let rt = Arc::new(ClientRuntime::new(dir.join("easytier")));
         let st = Arc::new(Mutex::new(ClientState {
             root: dir.display().to_string(),
             room: "gz.3.frp.one:35917".into(),
@@ -1412,7 +1726,7 @@ mod tests {
             own_pid: None,
             ..ClientState::default()
         }));
-        assert!(do_join(&st));
+        assert!(do_join(&st, &rt));
         let pending = fs::read_to_string(mods_root.join("sixm").join("pending-join.txt")).unwrap();
         assert!(pending.contains("connect gz.3.frp.one:35917"));
 
@@ -1423,9 +1737,42 @@ mod tests {
             own_pid: None,
             ..ClientState::default()
         }));
-        assert!(!do_join(&st_pw));
+        assert!(!do_join(&st_pw, &rt));
 
         std::env::remove_var("SIXM_PRO_MODS_ROOT");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prepare_multipath_handles_single_and_dual_routes() {
+        let dir = std::env::temp_dir().join("sixm_pro_client_multipath_test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let rt = Arc::new(ClientRuntime::new(dir.join("easytier")));
+        let st = Arc::new(Mutex::new(ClientState {
+            root: dir.display().to_string(),
+            ..ClientState::default()
+        }));
+
+        // 单地址不启代理，原样返回
+        let (a1, p1, _) =
+            prepare_multipath_target("bj.2.frp.one:35917 pass1", None, &rt, &st, "127.0.0.1:0").unwrap();
+        assert_eq!(a1, "bj.2.frp.one:35917");
+        assert_eq!(p1.as_deref(), Some("pass1"));
+
+        // 双路地址启动 SmartProxy 并返回本地入口
+        let (a2, p2, _) = prepare_multipath_target(
+            "sixm://join/127.0.0.1:39001?lan=127.0.0.1:39002&pw=vip",
+            None,
+            &rt,
+            &st,
+            "127.0.0.1:0",
+        )
+        .unwrap();
+        assert!(a2.starts_with("127.0.0.1:"));
+        assert_ne!(a2, "127.0.0.1:39001");
+        assert_eq!(p2.as_deref(), Some("vip"));
+        rt.stop_all();
         let _ = fs::remove_dir_all(&dir);
     }
 

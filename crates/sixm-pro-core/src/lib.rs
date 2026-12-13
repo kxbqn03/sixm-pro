@@ -5,9 +5,12 @@
 //! - 一键 Windows 防火墙 UDP 放行
 //! - GitHub (`kxbqn03/sixm-pro`) 自动更新引擎
 
+pub mod easytier;
 pub mod firewall;
 pub mod lan_beacon;
+pub mod quic_probe;
 pub mod room;
+pub mod smart_proxy;
 pub mod sysinfo;
 pub mod updater;
 pub mod window;

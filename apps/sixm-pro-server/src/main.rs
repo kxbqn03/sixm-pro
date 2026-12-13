@@ -14,7 +14,10 @@ mod ctl;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sixm_pro_core::easytier::{EasyTierManager, EtStatus};
 use sixm_pro_core::lan_beacon::{self, LanBeaconPacket};
+use sixm_pro_core::quic_probe::{self, QuicProbeResult};
+use sixm_pro_core::room::EtSpec;
 use sixm_pro_core::{firewall, room, sysinfo, updater, window};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -66,6 +69,7 @@ struct ServerUiConfig {
     public_addr: String,
     auto_restart: bool,
     auto_beacon: bool,
+    auto_et: bool,
     selected_tunnel: String,
     chml_node: String,
     #[serde(default = "default_minute_ms")]
@@ -108,15 +112,19 @@ struct ServerState {
     running: bool,
     frpc_running: bool,
     want_running: bool,
+    want_frpc: bool,
     auto_restart: bool,
     auto_beacon: bool,
+    auto_et: bool,
     room_name: String,
+    room_password: String,
     bind: String,
     port: u16,
     control_addr: String,
     public_addr: String,
     lan_addr: String,
     room_link: String,
+    unified_link: String,
     connect_cmd: String,
     invite_text: String,
     auto_copy_seq: u64,
@@ -146,6 +154,11 @@ struct ServerState {
     bans: Vec<BanRow>,
     hw: Option<sysinfo::HardwareSnapshot>,
     chml: chml::ChmlState,
+    et: EtStatus,
+    et_installing: bool,
+    lan_probe: Option<QuicProbeResult>,
+    public_probe: Option<QuicProbeResult>,
+    probing_quic: bool,
     remote_tag: String,
     remote_notes: String,
     remote_self_url: String,
@@ -164,15 +177,19 @@ impl Default for ServerState {
             running: false,
             frpc_running: false,
             want_running: false,
+            want_frpc: false,
             auto_restart: true,
             auto_beacon: true,
+            auto_et: false,
             room_name: "SixM Pro 极速专服".into(),
+            room_password: String::new(),
             bind: "0.0.0.0:30120".into(),
             port: 30120,
             control_addr: "127.0.0.1:30121".into(),
             public_addr: String::new(),
             lan_addr: "127.0.0.1:30120".into(),
             room_link: String::new(),
+            unified_link: String::new(),
             connect_cmd: "connect 127.0.0.1:30120".into(),
             invite_text: String::new(),
             auto_copy_seq: 0,
@@ -202,6 +219,11 @@ impl Default for ServerState {
             bans: Vec::new(),
             hw: None,
             chml: chml::ChmlState::default(),
+            et: EtStatus::default(),
+            et_installing: false,
+            lan_probe: None,
+            public_probe: None,
+            probing_quic: false,
             remote_tag: String::new(),
             remote_notes: String::new(),
             remote_self_url: String::new(),
@@ -226,6 +248,7 @@ impl ServerState {
             "frpcRunning": self.frpc_running,
             "autoRestart": self.auto_restart,
             "autoBeacon": self.auto_beacon,
+            "autoEt": self.auto_et,
             "roomName": self.room_name,
             "bind": self.bind,
             "port": self.port,
@@ -233,6 +256,7 @@ impl ServerState {
             "publicAddr": self.public_addr,
             "lanAddr": self.lan_addr,
             "roomLink": self.room_link,
+            "unifiedLink": self.unified_link,
             "connectCmd": self.connect_cmd,
             "inviteText": self.invite_text,
             "autoCopySeq": self.auto_copy_seq,
@@ -262,6 +286,11 @@ impl ServerState {
             "bans": self.bans,
             "hw": self.hw,
             "chml": self.chml,
+            "et": self.et,
+            "etInstalling": self.et_installing,
+            "lanProbe": self.lan_probe,
+            "publicProbe": self.public_probe,
+            "probingQuic": self.probing_quic,
             "remoteTag": self.remote_tag,
             "remoteNotes": self.remote_notes,
             "selfUpdateAvailable": self_upd,
@@ -276,6 +305,7 @@ struct RuntimeHandles {
     server_child: Option<Child>,
     frpc_child: Option<Child>,
     last_restart: Option<Instant>,
+    last_frpc_restart: Option<Instant>,
 }
 
 fn config_path() -> PathBuf {
@@ -327,6 +357,7 @@ fn save_ui_cfg(st: &Arc<Mutex<ServerState>>) {
             public_addr: s.public_addr.clone(),
             auto_restart: s.auto_restart,
             auto_beacon: s.auto_beacon,
+            auto_et: s.auto_et,
             selected_tunnel: s.chml.selected_tunnel.clone(),
             chml_node: s.chml.selected_node.clone(),
             world_minute_ms: s.world_minute_ms,
@@ -538,6 +569,7 @@ fn sync_toml_into_state(st: &Arc<Mutex<ServerState>>) {
     let toml_save_mins = doc
         .get_top_str("auto_save_mins")
         .and_then(|v| v.parse::<u64>().ok());
+    let toml_pw = doc.get_top_str("password").unwrap_or_default();
     let lan_ip = lan_beacon::primary_lan_ipv4()
         .map(|ip| ip.to_string())
         .unwrap_or_else(|| "127.0.0.1".into());
@@ -552,6 +584,7 @@ fn sync_toml_into_state(st: &Arc<Mutex<ServerState>>) {
     s.port = port;
     s.control_addr = control;
     if !s.running {
+        s.room_password = toml_pw;
         s.max_players = max_p;
         if let Some(t) = toml_time {
             if !t.is_empty() {
@@ -639,14 +672,80 @@ fn update_port_mismatch_hint(s: &mut ServerState, dir: &Path) {
 }
 
 fn refresh_invite_fields(s: &mut ServerState) {
-    let target = if !s.public_addr.trim().is_empty() {
-        s.public_addr.trim().to_string()
+    let pub_opt = (!s.public_addr.trim().is_empty()).then_some(s.public_addr.trim());
+    let lan_opt = (!s.lan_addr.trim().is_empty()).then_some(s.lan_addr.trim());
+    let et_spec = if s.et.running && !s.et.network_name.is_empty() && !s.et.network_secret.is_empty() {
+        Some(EtSpec {
+            name: s.et.network_name.clone(),
+            secret: s.et.network_secret.clone(),
+            port: if s.et.game_port > 0 { s.et.game_port } else { s.port },
+        })
     } else {
-        s.lan_addr.clone()
+        None
     };
-    s.room_link = room::build_room_link(&target, None);
-    s.connect_cmd = format!("connect {target}");
-    s.invite_text = room::build_invite_text(&s.room_name, &target, None, &format!("v{APP_VERSION}"));
+    let pw_opt = (!s.room_password.trim().is_empty()).then_some(s.room_password.trim());
+    let target = pub_opt.unwrap_or_else(|| lan_opt.unwrap_or("127.0.0.1:30120"));
+
+    s.unified_link = room::build_unified_room_link(pub_opt, lan_opt, et_spec.as_ref(), pw_opt);
+    s.room_link = s.unified_link.clone();
+    s.connect_cmd = match pw_opt {
+        Some(pw) => format!("connect {target} {pw}"),
+        None => format!("connect {target}"),
+    };
+    s.invite_text = room::build_unified_invite_text(
+        &s.room_name,
+        target,
+        lan_opt,
+        et_spec.as_ref(),
+        pw_opt,
+        &format!("v{APP_VERSION}"),
+    );
+}
+
+fn server_et_hints() -> Vec<PathBuf> {
+    vec![
+        PathBuf::from(r"D:\BaiduNetdiskDownload\GTA6.CYBERLEEK\Larp\easytier"),
+        PathBuf::from(r"C:\SixM-Server\easytier"),
+    ]
+}
+
+fn run_quic_self_check(st: &Arc<Mutex<ServerState>>) {
+    let (lan_addr, pub_addr) = {
+        let mut s = st.lock().unwrap();
+        if s.probing_quic {
+            return;
+        }
+        s.probing_quic = true;
+        s.msg = "正在发送 1200B QUIC 真握手探针检测内/外网连通性…".into();
+        (s.lan_addr.clone(), s.public_addr.clone())
+    };
+    let st2 = Arc::clone(st);
+    std::thread::spawn(move || {
+        let lan_res = quic_probe::probe_quic_udp(&lan_addr, 2, 1000);
+        let pub_res = if !pub_addr.trim().is_empty() {
+            Some(quic_probe::probe_quic_udp(&pub_addr, 3, 1200))
+        } else {
+            None
+        };
+        let summary = if let Some(ref pr) = pub_res {
+            if pr.ok {
+                format!("外网 QUIC 通畅（{}）· 内网 {}", pr.detail, lan_res.detail)
+            } else {
+                format!("外网探针异常：{}", pr.detail)
+            }
+        } else if lan_res.ok {
+            format!("内网 QUIC 通畅（{}）· 暂无公网地址", lan_res.detail)
+        } else {
+            format!("内网 QUIC 未响应：{}", lan_res.detail)
+        };
+        append_log(&st2, format!("[QUIC自检] {summary}"));
+        if let Ok(mut s) = st2.lock() {
+            s.lan_probe = Some(lan_res);
+            s.public_probe = pub_res;
+            s.probing_quic = false;
+            s.msg = summary;
+        }
+    });
 }
 
 fn spawn_pipe_reader<R: std::io::Read + Send + 'static>(
@@ -862,7 +961,8 @@ fn apply_chml_tunnels(
 
 fn start_frpc(st: &Arc<Mutex<ServerState>>, handles: &Arc<Mutex<RuntimeHandles>>) -> Result<(), String> {
     let (dir, selected) = {
-        let s = st.lock().unwrap();
+        let mut s = st.lock().unwrap();
+        s.want_frpc = true;
         let t = s
             .chml
             .tunnels
@@ -933,8 +1033,12 @@ fn start_frpc(st: &Arc<Mutex<ServerState>>, handles: &Arc<Mutex<RuntimeHandles>>
     }
 }
 
-fn one_click_host(st: &Arc<Mutex<ServerState>>, handles: &Arc<Mutex<RuntimeHandles>>) {
-    append_log(st, "一键开房：正在启动专服核心与穿透联动…");
+fn one_click_host(
+    st: &Arc<Mutex<ServerState>>,
+    handles: &Arc<Mutex<RuntimeHandles>>,
+    et_mgr: &Arc<EasyTierManager>,
+) {
+    append_log(st, "一键开房：正在启动专服核心、穿透与 P2P 联动…");
     let already = st.lock().unwrap().running;
     if !already {
         if let Err(e) = start_server_proc(st, handles) {
@@ -945,6 +1049,7 @@ fn one_click_host(st: &Arc<Mutex<ServerState>>, handles: &Arc<Mutex<RuntimeHandl
     }
     let st2 = Arc::clone(st);
     let h2 = Arc::clone(handles);
+    let et2 = Arc::clone(et_mgr);
     std::thread::spawn(move || {
         let dir = PathBuf::from(&st2.lock().unwrap().server_dir);
         let ctl_addr = st2.lock().unwrap().control_addr.clone();
@@ -1003,22 +1108,46 @@ fn one_click_host(st: &Arc<Mutex<ServerState>>, handles: &Arc<Mutex<RuntimeHandl
                 append_log(&st2, format!("一键开房提示：{e}"));
             }
         }
+
+        // 若 EasyTier 已就绪或用户开启了 P2P 自启，同时拉起 EasyTier 组网以提供多路 P2P 直连
+        let should_et = st2.lock().unwrap().auto_et || et2.is_installed();
+        if should_et && !et2.is_running() {
+            match et2.start_host(port, &server_et_hints()) {
+                Ok(et_st) => {
+                    append_log(&st2, format!("[P2P] EasyTier 已就绪（网络 {}）", et_st.network_name));
+                    if let Ok(mut s) = st2.lock() {
+                        s.et = et_st;
+                    }
+                }
+                Err(e) => append_log(&st2, format!("[P2P] 联动未开启：{e}")),
+            }
+        }
+
         let mut s = st2.lock().unwrap();
         s.chml.launcher_running = launcher_up;
         refresh_invite_fields(&mut s);
-        if !s.public_addr.is_empty() {
+        if !s.public_addr.is_empty() || s.et.running {
             s.auto_copy_seq = s.auto_copy_seq.saturating_add(1);
-            s.msg = format!("一键开房完成：{}（邀请命令已复制）", s.public_addr);
-            let pub_a = s.public_addr.clone();
+            let addr_show = if !s.public_addr.is_empty() {
+                s.public_addr.clone()
+            } else {
+                s.lan_addr.clone()
+            };
+            s.msg = format!("一键开房完成：{addr_show}（统一专属链接已复制，1.8s 后自动测 QUIC 连通）");
             drop(s);
-            append_log(&st2, format!("房间已开好 → {pub_a}（已触发复制邀请）"));
+            append_log(&st2, format!("房间已开好 → {addr_show}（已触发复制专属链接）"));
+            std::thread::sleep(Duration::from_millis(1800));
+            run_quic_self_check(&st2);
         } else {
-            s.msg = format!("专服已上线（内网 {}；如需外网请在穿透页选隧道或填公网地址）", s.lan_addr);
+            s.msg = format!("专服已上线（内网 {}；如需外网请在穿透页选隧道或开启 EasyTier P2P）", s.lan_addr);
         }
     });
 }
 
 fn stop_frpc(st: &Arc<Mutex<ServerState>>, handles: &Arc<Mutex<RuntimeHandles>>) {
+    if let Ok(mut s) = st.lock() {
+        s.want_frpc = false;
+    }
     let mut h = handles.lock().unwrap();
     stop_child(&mut h.frpc_child, false);
     if let Ok(mut s) = st.lock() {
@@ -1039,10 +1168,15 @@ fn run_ctl(st: &Arc<Mutex<ServerState>>, payload: Value) -> Result<Value, String
     ctl::call(&ctl_addr, &tok, payload)
 }
 
-fn spawn_background_loops(st: Arc<Mutex<ServerState>>, handles: Arc<Mutex<RuntimeHandles>>) {
+fn spawn_background_loops(
+    st: Arc<Mutex<ServerState>>,
+    handles: Arc<Mutex<RuntimeHandles>>,
+    et_mgr: Arc<EasyTierManager>,
+) {
     // 1) 硬件采样与控制通道同步线程（1.2s）
     let st1 = Arc::clone(&st);
     let h1 = Arc::clone(&handles);
+    let et1 = Arc::clone(&et_mgr);
     std::thread::spawn(move || {
         let brand = sysinfo::read_cpu_brand();
         let mut prev_cpu = sysinfo::sample_cpu_times();
@@ -1054,12 +1188,23 @@ fn spawn_background_loops(st: Arc<Mutex<ServerState>>, handles: Arc<Mutex<Runtim
             prev_cpu = next_cpu;
 
             // 探测子进程存活与崩服自动重启
-            let (dir_s, ctl_addr, want_run, auto_rst) = {
+            let (dir_s, ctl_addr, want_run, auto_rst, want_frpc_flag) = {
                 let s = st1.lock().unwrap();
-                (s.server_dir.clone(), s.control_addr.clone(), s.want_running, s.auto_restart)
+                (
+                    s.server_dir.clone(),
+                    s.control_addr.clone(),
+                    s.want_running,
+                    s.auto_restart,
+                    s.want_frpc,
+                )
             };
             let launcher_up = if loop_tick % 5 == 1 {
                 Some(chml::is_chml_launcher_running())
+            } else {
+                None
+            };
+            let et_snap = if loop_tick % 3 == 1 {
+                Some(et1.status())
             } else {
                 None
             };
@@ -1114,6 +1259,15 @@ fn spawn_background_loops(st: Arc<Mutex<ServerState>>, handles: Arc<Mutex<Runtim
                 s.frpc_running = frpc_alive;
                 if let Some(up) = launcher_up {
                     s.chml.launcher_running = up;
+                }
+                if let Some(et_st) = et_snap {
+                    let changed = s.et.running != et_st.running
+                        || s.et.network_name != et_st.network_name
+                        || s.et.game_port != et_st.game_port;
+                    s.et = et_st;
+                    if changed {
+                        refresh_invite_fields(&mut s);
+                    }
                 }
                 if !dir_s.is_empty() {
                     let dp = Path::new(&dir_s);
@@ -1249,6 +1403,25 @@ fn spawn_background_loops(st: Arc<Mutex<ServerState>>, handles: Arc<Mutex<Runtim
                 if can_retry {
                     append_log(&st1, "守护检测：专服异常退出，正在自动拉起…");
                     let _ = start_server_proc(&st1, &h1);
+                }
+            }
+
+            let can_frpc_restart = want_frpc_flag && !frpc_alive && !launcher_up.unwrap_or(false) && {
+                let s = st1.lock().unwrap();
+                s.has_frpc
+            };
+            if can_frpc_restart {
+                let allow = {
+                    let mut h = h1.lock().unwrap();
+                    let ok = h.last_frpc_restart.is_none_or(|t| t.elapsed() >= Duration::from_secs(5));
+                    if ok {
+                        h.last_frpc_restart = Some(Instant::now());
+                    }
+                    ok
+                };
+                if allow {
+                    append_log(&st1, "[FRP] 守护：frpc 意外断开，正在自动重连…");
+                    let _ = start_frpc(&st1, &h1);
                 }
             }
 
@@ -1470,6 +1643,7 @@ fn handle_cmd(
     value: &str,
     st: &Arc<Mutex<ServerState>>,
     handles: &Arc<Mutex<RuntimeHandles>>,
+    et_mgr: &Arc<EasyTierManager>,
 ) {
     match cmd {
         "pickServerDir" => {
@@ -1498,7 +1672,99 @@ fn handle_cmd(
                 }
             }
         }
-        "oneClickHost" => one_click_host(st, handles),
+        "oneClickHost" => one_click_host(st, handles, et_mgr),
+        "probeQuic" => run_quic_self_check(st),
+        "etInstall" => {
+            if st.lock().unwrap().et_installing {
+                return;
+            }
+            let st2 = Arc::clone(st);
+            let et2 = Arc::clone(et_mgr);
+            std::thread::spawn(move || {
+                {
+                    let mut s = st2.lock().unwrap();
+                    s.et_installing = true;
+                    s.msg = "正在下载 EasyTier 免驱 P2P 组件（国内镜像加速）…".into();
+                }
+                match et2.ensure_installed(&server_et_hints()) {
+                    Ok(ok) => {
+                        append_log(&st2, format!("[P2P] {ok}"));
+                        let mut s = st2.lock().unwrap();
+                        s.et = et2.status();
+                        s.et_installing = false;
+                        s.msg = ok;
+                    }
+                    Err(e) => {
+                        append_log(&st2, format!("[P2P] 安装失败：{e}"));
+                        let mut s = st2.lock().unwrap();
+                        s.et_installing = false;
+                        s.msg = format!("安装 EasyTier 失败：{e}");
+                    }
+                }
+            });
+        }
+        "etToggle" => {
+            if et_mgr.is_running() {
+                et_mgr.stop();
+                {
+                    let mut s = st.lock().unwrap();
+                    s.auto_et = false;
+                    s.et = et_mgr.status();
+                    refresh_invite_fields(&mut s);
+                    s.msg = "EasyTier P2P 组网已停止".into();
+                }
+                save_ui_cfg(st);
+                append_log(st, "[P2P] EasyTier P2P 组网已停止");
+            } else {
+                let st2 = Arc::clone(st);
+                let et2 = Arc::clone(et_mgr);
+                std::thread::spawn(move || {
+                    let port = {
+                        let mut s = st2.lock().unwrap();
+                        s.et_installing = true;
+                        s.auto_et = true;
+                        s.msg = "正在启动 EasyTier 免驱 P2P 组网…".into();
+                        s.port
+                    };
+                    save_ui_cfg(&st2);
+                    match et2.start_host(port, &server_et_hints()) {
+                        Ok(et_st) => {
+                            let msg = format!("EasyTier P2P 已开启（网络 {} · 等待好友加入）", et_st.network_name);
+                            append_log(&st2, format!("[P2P] {msg}"));
+                            let mut s = st2.lock().unwrap();
+                            s.et = et_st;
+                            s.et_installing = false;
+                            refresh_invite_fields(&mut s);
+                            s.msg = msg;
+                        }
+                        Err(e) => {
+                            append_log(&st2, format!("[P2P] 启动失败：{e}"));
+                            let mut s = st2.lock().unwrap();
+                            s.et_installing = false;
+                            s.msg = e;
+                        }
+                    }
+                });
+            }
+        }
+        "etResetKey" => {
+            let was_running = et_mgr.is_running();
+            let port = st.lock().unwrap().port;
+            if was_running {
+                et_mgr.stop();
+            }
+            let spec = et_mgr.reset_host_spec(port);
+            if was_running {
+                let _ = et_mgr.start_host(port, &server_et_hints());
+            }
+            {
+                let mut s = st.lock().unwrap();
+                s.et = et_mgr.status();
+                refresh_invite_fields(&mut s);
+                s.msg = format!("已重置 P2P 组网口令 → {}", spec.name);
+            }
+            append_log(st, format!("[P2P] 已生成全新 EasyTier 组网口令：{}", spec.name));
+        }
         "toggleFrpc" => {
             if st.lock().unwrap().frpc_running {
                 stop_frpc(st, handles);
@@ -1970,11 +2236,16 @@ fn handle_cmd(
             match run_ctl(st, payload) {
                 Ok(_) => {
                     let mut s = st.lock().unwrap();
+                    s.room_password = pw.to_string();
                     s.locked = !pw.is_empty();
+                    refresh_invite_fields(&mut s);
                     s.msg = if pw.is_empty() { "已取消房间密码（公开可进）".into() } else { "已实时设置房间密码".into() };
                 }
                 Err(e) => {
-                    st.lock().unwrap().msg = format!("已写入配置（{e}）");
+                    let mut s = st.lock().unwrap();
+                    s.room_password = pw.to_string();
+                    refresh_invite_fields(&mut s);
+                    s.msg = format!("已写入配置（{e}）");
                 }
             }
         }
@@ -2240,6 +2511,7 @@ fn main() {
     initial.public_addr = cfg.public_addr;
     initial.auto_restart = cfg.auto_restart;
     initial.auto_beacon = cfg.auto_beacon;
+    initial.auto_et = cfg.auto_et;
     initial.chml.selected_tunnel = cfg.selected_tunnel;
     initial.chml.selected_node = cfg.chml_node;
     initial.world_minute_ms = cfg.world_minute_ms;
@@ -2256,11 +2528,21 @@ fn main() {
     let (hw, _) = sysinfo::collect_snapshot(&brand, sysinfo::sample_cpu_times());
     initial.hw = Some(hw);
 
+    let et_dir = if !dir.as_os_str().is_empty() {
+        dir.join("easytier")
+    } else {
+        config_path().with_file_name("easytier")
+    };
+    let et_mgr = Arc::new(EasyTierManager::new(et_dir, true));
+    et_mgr.try_seed_from_sibling_dirs(&server_et_hints());
+    initial.et = et_mgr.status();
+
     let st = Arc::new(Mutex::new(initial));
     let handles = Arc::new(Mutex::new(RuntimeHandles {
         server_child: None,
         frpc_child: None,
         last_restart: None,
+        last_frpc_restart: None,
     }));
 
     sync_toml_into_state(&st);
@@ -2292,14 +2574,16 @@ fn main() {
             }
         });
     }
-    spawn_background_loops(Arc::clone(&st), Arc::clone(&handles));
+    spawn_background_loops(Arc::clone(&st), Arc::clone(&handles), Arc::clone(&et_mgr));
     check_updates(&st, false);
 
     let st_cmd = Arc::clone(&st);
     let h_cmd = Arc::clone(&handles);
+    let et_cmd = Arc::clone(&et_mgr);
     let st_pull = Arc::clone(&st);
     let st_close = Arc::clone(&st);
     let h_close = Arc::clone(&handles);
+    let et_close = Arc::clone(&et_mgr);
 
     window::run_frameless_app(
         window::WindowSpec {
@@ -2310,10 +2594,11 @@ fn main() {
             min_width: 940.0,
             min_height: 660.0,
         },
-        move |cmd, val| handle_cmd(cmd, val, &st_cmd, &h_cmd),
+        move |cmd, val| handle_cmd(cmd, val, &st_cmd, &h_cmd, &et_cmd),
         move || st_pull.lock().unwrap().to_json().to_string(),
         move || {
             let _ = &st_close;
+            et_close.stop();
             let mut h = h_close.lock().unwrap();
             stop_child(&mut h.server_child, true);
             stop_child(&mut h.frpc_child, false);

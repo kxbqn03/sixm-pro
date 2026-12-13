@@ -215,6 +215,7 @@
         <span class="status-pill"><i class="dot" id="dCore"></i>内核 <b id="tCore">—</b></span>
         <span class="status-pill"><i class="dot" id="dIso"></i><b id="tIso">独立存档</b></span>
         <span class="status-pill"><i class="dot" id="dRun"></i><b id="tRun">未运行</b></span>
+        <button class="btn" id="btnTopCheckUpd" style="height:28px;padding:0 10px;font-size:12px" title="立即检查最新版本">检查更新</button>
         <div class="win-btns">
           <button class="win-btn" id="btnMin" title="最小化" aria-label="最小化">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"/></svg>
@@ -303,6 +304,20 @@
               <button class="btn" id="btnAddFav" style="height:34px;font-size:12px">收藏当前房号</button>
               <button class="btn" id="btnPingRooms" style="height:34px;font-size:12px">一键测速</button>
             </div>
+          </div>
+
+          <div class="card" id="multipathCard">
+            <div class="card-head" style="margin-bottom:8px">
+              <div>
+                <div class="card-title">智能多路热切与 P2P 通道 <span class="chip-tag" id="mpBadge">待命</span></div>
+                <div class="card-sub" id="mpSub">粘贴 <code>sixm://</code> 统一专属链接后自动并发探测 LAN / P2P / 穿透并不断线无感热切</div>
+              </div>
+              <div class="row">
+                <button class="btn" id="btnEtPreinstall" style="height:32px;font-size:12px">预装 P2P 组件</button>
+                <button class="btn danger" id="btnStopProxy" style="height:32px;font-size:12px;display:none">断开多路代理</button>
+              </div>
+            </div>
+            <div class="chips" id="mpRoutesBox"><span class="chip-tag">支持游戏中按 INSERT 粘贴同一条链接自动桥接 P2P</span></div>
           </div>
 
           <div class="card">
@@ -410,6 +425,10 @@
               <span style="width:76px;color:var(--muted)">游戏层根目录</span>
               <div class="path-bar" id="path">未选择</div>
             </div>
+            <div class="row" id="siblingRow" style="margin-bottom:8px;display:none">
+              <span style="width:76px;color:var(--muted)">切换游戏层</span>
+              <div class="chips" id="siblingBox"></div>
+            </div>
             <div class="row" style="margin-bottom:8px">
               <span style="width:76px;color:var(--muted)">游戏本体 exe</span>
               <div class="path-bar" id="gamePath">未找到</div>
@@ -461,7 +480,7 @@
 
     <footer class="footer-bar">
       <div id="msg">准备就绪 · 单机与联机存档已隔离保护</div>
-      <div>SixM Pro Engine · v<span id="lblFootVer">1.3.4</span></div>
+      <div>SixM Pro Engine · v<span id="lblFootVer">1.4.0</span></div>
     </footer>
   </div>
 
@@ -499,7 +518,7 @@
     ['#btnFw', 'firewall'], ['#toggleIsolate', 'toggleIsolate'], ['#scanPaths', 'scanPaths'],
     ['#syncGraphics', 'syncGraphics'], ['#resetOnlineSave', 'resetOnlineSave'],
     ['#detect', 'detect'], ['#pick', 'pick'], ['#pickGame', 'pickGame'], ['#pickLauncher', 'pickLauncher'], ['#clearLauncher', 'clearLauncher'], ['#install', 'install'],
-    ['#btnCheckUpd', 'checkUpdate'], ['#btnSelfUpd', 'selfUpdate'], ['#btnSelfUpdSettings', 'selfUpdate'],
+    ['#btnCheckUpd', 'checkUpdate'], ['#btnTopCheckUpd', 'checkUpdate'], ['#btnEtPreinstall', 'etInstall'], ['#btnStopProxy', 'stopProxy'], ['#btnSelfUpd', 'selfUpdate'], ['#btnSelfUpdSettings', 'selfUpdate'],
     ['#keysEnd', 'keysEnd'], ['#keysInsert', 'keysInsert'],
     ['#openMods', 'openMods'], ['#openLog', 'openLog'],
   ].forEach(([sel, cmd]) => { const el = $(sel); if (el) el.onclick = () => send(cmd); });
@@ -598,6 +617,76 @@
       $('#launch').disabled = !!s.busy;
       $('#launchJoin').disabled = !!s.busy;
       if ($('#btnCheckUpd')) $('#btnCheckUpd').disabled = !!s.busy;
+      if ($('#btnTopCheckUpd')) {
+        const tb = $('#btnTopCheckUpd');
+        tb.disabled = !!s.busy;
+        tb.textContent = s.busy ? '检查中…' : (s.selfUpdateAvailable ? `发现 ${s.remoteTag}` : '检查更新');
+        tb.className = 'btn' + (s.selfUpdateAvailable ? ' primary' : '');
+      }
+      const mp = s.proxyStatus || {};
+      const et = s.etStatus || {};
+      const mpRunning = !!mp.running;
+      if ($('#btnStopProxy')) $('#btnStopProxy').style.display = (mpRunning || et.running) ? 'inline-flex' : 'none';
+      if ($('#btnEtPreinstall')) {
+        $('#btnEtPreinstall').disabled = !!s.etInstalling || !!et.installed;
+        $('#btnEtPreinstall').textContent = s.etInstalling ? '准备中…' : (et.installed ? 'P2P 组件已就绪' : '预装 P2P 组件');
+      }
+      if (mpRunning) {
+        const rttTxt = mp.active_rtt_ms != null ? ` · ${mp.active_rtt_ms}ms` : '';
+        setText('#mpBadge', `${mp.active_label || '运行中'}${rttTxt} · 热切 ${mp.switch_count || 0} 次`);
+        $('#mpBadge').className = 'chip-tag ping-ok';
+        setText('#mpSub', `入口 ${mp.listen_addr || '127.0.0.1:30129'} · ${et.summary || '后台每 3 秒自动评估延迟，低于当前 25ms 且稳定即无感切换'}`);
+      } else if (et.running) {
+        setText('#mpBadge', 'P2P 已连接');
+        $('#mpBadge').className = 'chip-tag ping-ok';
+        setText('#mpSub', et.summary || 'EasyTier P2P 运行中');
+      } else {
+        setText('#mpBadge', et.installed ? 'P2P 就绪 · 待命' : '待命');
+        $('#mpBadge').className = 'chip-tag';
+        setText('#mpSub', '粘贴 sixm:// 统一专属链接后自动并发探测 LAN / P2P / 穿透并不断线无感热切');
+      }
+      const mpBox = $('#mpRoutesBox');
+      if (mpBox) {
+        const routes = mp.routes || [];
+        const rKey = JSON.stringify(routes);
+        if (mpBox.dataset.key !== rKey) {
+          mpBox.dataset.key = rKey;
+          mpBox.innerHTML = '';
+          if (!routes.length) {
+            mpBox.innerHTML = '<span class="chip-tag">支持游戏中按 INSERT 粘贴同一条链接自动桥接 P2P</span>';
+          } else {
+            routes.forEach((r) => {
+              const span = document.createElement('span');
+              const [pt, pc] = pingTagFor(r.rtt_ms);
+              span.className = 'chip-tag ' + (r.active ? 'ping-ok' : (r.reachable ? pc : 'ping-bad'));
+              span.textContent = `${r.active ? '★ ' : ''}${r.label}${pt ? ' · ' + pt : (r.reachable ? ' · 通' : ' · 超时')}`;
+              mpBox.appendChild(span);
+            });
+          }
+        }
+      }
+
+      const sibs = s.siblingHosts || [];
+      const sibRow = $('#siblingRow');
+      const sibBox = $('#siblingBox');
+      if (sibRow && sibBox) {
+        sibRow.style.display = sibs.length > 1 ? 'flex' : 'none';
+        const sKey = JSON.stringify({ sibs, cur: s.root });
+        if (sibBox.dataset.key !== sKey) {
+          sibBox.dataset.key = sKey;
+          sibBox.innerHTML = '';
+          sibs.forEach((sh) => {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'chip-btn';
+            const isCur = (s.root || '').toLowerCase() === (sh.path || '').toLowerCase();
+            if (isCur) b.style.borderColor = 'rgba(129, 140, 248, 0.7)';
+            b.textContent = isCur ? `✓ ${sh.label}` : sh.label;
+            b.onclick = () => send('switchRoot', sh.path);
+            sibBox.appendChild(b);
+          });
+        }
+      }
       const updBanner = $('#selfUpdBanner');
       if (updBanner) {
         const hasUpd = !!s.selfUpdateAvailable;

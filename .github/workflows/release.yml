@@ -1,9 +1,6 @@
 name: Release SixM Pro
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
 
 permissions:

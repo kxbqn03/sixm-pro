@@ -1,6 +1,7 @@
 //! 宿主探测、游戏本体定位、环境变量复刻、进程检测与无黑框游戏拉起。
 
 use crate::isolate;
+use serde::Serialize;
 use serde_json::Value;
 use std::fs;
 use std::os::windows::process::CommandExt;
@@ -47,6 +48,60 @@ pub fn detect_host(dir: &Path) -> Option<Host> {
         return Some(Host::Vodka);
     }
     None
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SiblingHost {
+    pub label: String,
+    pub host: String,
+    pub path: String,
+}
+
+/// 扫描同级目录与常见游戏层位置，返回全部可用宿主（如 Larp / LarpNeo / VODKA）以供一键切换。
+pub fn scan_sibling_hosts(current_root: &Path) -> Vec<SiblingHost> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(parent) = current_root.parent() {
+        if let Ok(rd) = fs::read_dir(parent) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    dirs.push(p);
+                }
+            }
+        }
+    }
+    for fixed in [
+        r"D:\BaiduNetdiskDownload\GTA6.CYBERLEEK\Larp",
+        r"D:\BaiduNetdiskDownload\GTA6.CYBERLEEK\LarpNeo",
+        r"D:\BaiduNetdiskDownload\GTA6.CYBERLEEK\VODKA",
+    ] {
+        let p = PathBuf::from(fixed);
+        if !dirs.iter().any(|d| d == &p) {
+            dirs.push(p);
+        }
+    }
+    let mut out = Vec::new();
+    let mut seen = Vec::new();
+    for d in dirs {
+        if let Some(h) = detect_host(&d) {
+            let key = d.display().to_string().to_ascii_lowercase();
+            if seen.contains(&key) {
+                continue;
+            }
+            seen.push(key);
+            let name = d
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(h.label())
+                .to_string();
+            out.push(SiblingHost {
+                label: format!("{name} ({})", h.label()),
+                host: h.label().to_string(),
+                path: d.display().to_string(),
+            });
+        }
+    }
+    out
 }
 
 pub fn host_of(label: &str) -> Option<Host> {

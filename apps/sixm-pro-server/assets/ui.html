@@ -342,6 +342,7 @@
         <span class="pill">在线 <b id="tOnline">0 / 32</b></span>
         <span class="pill">穿透 <b id="tFrpc">未启动</b></span>
         <span class="pill" id="pillNet">地址 <b id="tLan">127.0.0.1:30120</b></span>
+        <button class="btn sm" id="btnTopCheckUpd" title="立即检查最新版本">检查更新</button>
         <div class="win-btns">
           <button class="win-btn" id="btnMin" title="最小化">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"/></svg>
@@ -437,6 +438,7 @@
             <span class="h-chip" id="hcSrvExe"><i></i>专服核心：检测中</span>
             <span class="h-chip" id="hcControl"><i></i>控制通道：待连接</span>
             <span class="h-chip clickable" id="hcFrpc" title="点击切换到穿透与开服包页面"><i></i>穿透 frpc：未启动</span>
+            <span class="h-chip clickable" id="hcEt" title="点击配置 EasyTier 免驱 P2P"><i></i>P2P 组网：未启动</span>
             <span class="h-chip" id="hcPort"><i></i>端口校验：待检查</span>
             <span class="h-chip" id="hcSnap"><i></i>滚动快照：—</span>
           </div>
@@ -469,16 +471,21 @@
           <div class="card">
             <div class="card-head">
               <div>
-                <div class="card-title">快速邀请好友（支持客户端 Insert 直连与 ~ 控制台）</div>
+                <div class="card-title">快速邀请好友（统一专属多路链接 · 客户端/游戏内 INSERT 通用）</div>
                 <div class="card-sub">证书指纹：<code id="lblFp">—</code></div>
               </div>
               <div class="row-nowrap">
-                <button class="btn emerald" id="btnCopyInvite">复制邀请文案</button>
+                <button class="btn emerald" id="btnCopyLink">复制专属链接</button>
+                <button class="btn" id="btnCopyInvite">复制邀请文案</button>
                 <button class="btn" id="btnCopyCmd">复制 connect</button>
-                <button class="btn" id="btnCopyLink">复制 sixm:// 链接</button>
+                <button class="btn primary" id="btnProbeQuic">测外网 QUIC 连通</button>
               </div>
             </div>
             <div class="code-box" id="boxInvite">等待服务器设置…</div>
+            <div class="row" style="margin-top:8px" id="quicProbeRow">
+              <span class="h-chip" id="chipLanProbe"><i></i>内网 QUIC：未探测</span>
+              <span class="h-chip" id="chipPubProbe"><i></i>公网 QUIC：未探测</span>
+            </div>
           </div>
         </section>
 
@@ -842,6 +849,24 @@
               </div>
             </div>
           </div>
+
+          <div class="card">
+            <div class="card-head" style="margin-bottom:8px">
+              <div>
+                <div class="card-title">EasyTier 免驱 P2P 组网（低延迟直连 · 与 ChmlFrp 无感并存）</div>
+                <div class="card-sub" id="lblEtStatus">未启动（开启后自动编进专属链接，客户端游玩中自动择优无感热切）</div>
+              </div>
+              <div class="row-nowrap">
+                <button class="btn sm" id="btnEtInstall">安装 EasyTier</button>
+                <button class="btn sm" id="btnEtReset">重置口令</button>
+                <button class="btn sm primary" id="btnEtToggle">开启 P2P 组网</button>
+              </div>
+            </div>
+            <table class="table">
+              <thead><tr><th>节点 / 好友</th><th>虚拟 IP</th><th>路径模式</th><th>实测延迟</th><th>丢包率</th></tr></thead>
+              <tbody id="tbEtPeers"><tr><td colspan="5" style="color:var(--muted)">暂无 P2P 成员接入（开启后把「专属链接」发给朋友即可自动直连）</td></tr></tbody>
+            </table>
+          </div>
         </section>
 
         <!-- 页面 5: 日志 -->
@@ -873,7 +898,7 @@
 
     <footer class="footer-bar">
       <div id="msg">准备就绪</div>
-      <div>SixM Pro Server · v<span id="lblFootVer">1.3.4</span></div>
+      <div>SixM Pro Server · v<span id="lblFootVer">1.4.0</span></div>
     </footer>
   </div>
 
@@ -1070,10 +1095,21 @@
       if (tBtn) tBtn.click();
     };
   }
+  if ($('#hcEt')) {
+    $('#hcEt').onclick = () => {
+      const tBtn = document.querySelector('.nav-btn[data-tab="tunnel"]');
+      if (tBtn) tBtn.click();
+    };
+  }
   $('#btnSaveWorld').onclick = () => send('saveWorld');
   $('#btnPolice').onclick = () => send('togglePolice');
   $('#btnExport').onclick = () => send('exportBundle');
   $('#btnCheckUpd').onclick = () => send('checkUpdate');
+  if ($('#btnTopCheckUpd')) $('#btnTopCheckUpd').onclick = () => send('checkUpdate');
+  if ($('#btnProbeQuic')) $('#btnProbeQuic').onclick = () => send('probeQuic');
+  if ($('#btnEtInstall')) $('#btnEtInstall').onclick = () => send('etInstall');
+  if ($('#btnEtToggle')) $('#btnEtToggle').onclick = () => send('etToggle');
+  if ($('#btnEtReset')) $('#btnEtReset').onclick = () => send('etResetKey');
   $('#btnUpdSrv').onclick = () => send('updateServer');
   $('#btnSelfUpd').onclick = () => send('selfUpdate');
   $('#btnSelfUpd2').onclick = () => send('selfUpdate');
@@ -1316,7 +1352,7 @@
     if (!s) return;
     lastState = s;
     try {
-      setText('#lblFootVer', s.version || '1.3.4');
+      setText('#lblFootVer', s.version || '1.4.0');
       const updBanner = $('#selfUpdBanner');
       if (updBanner) {
         const hasUpd = !!s.selfUpdateAvailable;
@@ -1327,6 +1363,16 @@
       }
       if ($('#btnSelfUpd')) $('#btnSelfUpd').disabled = !!s.busy;
       if ($('#btnCheckUpd')) $('#btnCheckUpd').disabled = !!s.busy;
+      if ($('#btnTopCheckUpd')) {
+        const topBtn = $('#btnTopCheckUpd');
+        topBtn.disabled = !!s.busy;
+        setValTxt(topBtn, s.busy ? '检查中…' : (s.selfUpdateAvailable ? `发现 ${s.remoteTag}` : '检查更新'));
+        setClass(topBtn, 'btn sm' + (s.selfUpdateAvailable ? ' primary' : ''));
+      }
+      if ($('#btnProbeQuic')) {
+        $('#btnProbeQuic').disabled = !!s.probingQuic;
+        setValTxt($('#btnProbeQuic'), s.probingQuic ? '探测中…' : '测外网 QUIC 连通');
+      }
       if ($('#btnUpdSrv')) $('#btnUpdSrv').disabled = !!s.busy;
       if ($('#btnSelfUpd2')) {
         $('#btnSelfUpd2').disabled = !!s.busy || !s.selfUpdateAvailable;
@@ -1483,9 +1529,51 @@
       setHealth('#hcSrvExe', s.hasServerExe ? 'ok' : 'bad', s.hasServerExe ? '专服核心：就绪' : '专服核心：缺失');
       setHealth('#hcControl', !s.running ? '' : (s.controlOk ? 'ok' : 'warn'), !s.running ? '控制通道：未启动' : (s.controlOk ? '控制通道：已连接' : '控制通道：连接中'));
       setHealth('#hcFrpc', (s.frpcRunning || chml.launcher_running) ? 'ok' : (s.hasFrpcExe ? 'warn' : 'bad'), (s.frpcRunning || chml.launcher_running) ? '穿透 frpc：运行中' : (s.hasFrpcExe ? '穿透 frpc：未启动' : '穿透 frpc：缺失'));
+      const et = s.et || {};
+      const p2pCount = (et.peers || []).length;
+      const p2pDirect = (et.peers || []).some((p) => p.is_p2p);
+      setHealth('#hcEt', et.running ? (p2pDirect ? 'ok' : 'warn') : '', et.running ? `P2P 组网：${p2pCount > 0 ? p2pCount + ' 人' + (p2pDirect ? '直连' : '中转') : '待接入'}` : 'P2P 组网：未启动');
       setHealth('#hcPort', chml.port_mismatch_hint ? 'bad' : 'ok', chml.port_mismatch_hint ? '端口校验：不匹配' : '端口校验：一致');
       setHealth('#hcSnap', autoSaveMins > 0 ? 'ok' : 'warn', autoSaveMins > 0 ? `滚动快照：${snapCnt}/5 (${autoSaveMins}m)` : '滚动快照：已关闭');
       setText('#lblSnapCount', `已存 ${snapCnt}/5 份`);
+
+      if (s.lanProbe) {
+        const lp = s.lanProbe;
+        setHealth('#chipLanProbe', lp.ok ? 'ok' : 'bad', lp.ok ? `内网 QUIC：通 (${lp.avg_ms}ms)` : `内网 QUIC：超时 (${lp.resolved_ip || '无'})`);
+      }
+      if (s.publicProbe) {
+        const pp = s.publicProbe;
+        setHealth('#chipPubProbe', pp.ok ? (pp.avg_ms <= 65 ? 'ok' : 'warn') : 'bad', pp.ok ? `公网 QUIC：通 (${pp.avg_ms}ms)` : (pp.is_fake_ip ? `公网 QUIC：Fake-IP 劫持 (${pp.resolved_ip})` : `公网 QUIC：未通 (${pp.resolved_ip || '无'})`));
+      } else if (!s.publicAddr) {
+        setHealth('#chipPubProbe', '', '公网 QUIC：未配置公网地址');
+      }
+
+      setText('#lblEtStatus', et.summary || (et.installed ? '未启动（点击右侧开启免驱 P2P）' : '未安装（点安装自动下载 ~20MB）'));
+      if ($('#btnEtInstall')) {
+        $('#btnEtInstall').disabled = !!s.etInstalling || !!et.installed;
+        setValTxt($('#btnEtInstall'), s.etInstalling ? '下载中…' : (et.installed ? 'EasyTier 已就绪' : '安装 EasyTier'));
+      }
+      if ($('#btnEtToggle')) {
+        $('#btnEtToggle').disabled = !!s.etInstalling;
+        setValTxt($('#btnEtToggle'), et.running ? '停止 P2P 组网' : '开启 P2P 组网');
+        setClass($('#btnEtToggle'), 'btn sm ' + (et.running ? 'danger' : 'primary'));
+      }
+      const etKey = JSON.stringify(et.peers || []);
+      const tbEt = $('#tbEtPeers');
+      if (tbEt && tbEt.dataset.key !== etKey) {
+        tbEt.dataset.key = etKey;
+        tbEt.innerHTML = '';
+        if (!et.peers || !et.peers.length) {
+          tbEt.innerHTML = '<tr><td colspan="5" style="color:var(--muted)">暂无 P2P 成员接入（开启后把「专属链接」发给朋友即可自动直连）</td></tr>';
+        } else {
+          et.peers.forEach((p) => {
+            const tr = document.createElement('tr');
+            const badge = p.is_p2p ? '<span style="color:var(--ok);font-weight:700">P2P 直连</span>' : '<span style="color:var(--warn)">节点中转</span>';
+            tr.innerHTML = `<td>${p.hostname || 'Peer'}</td><td>${p.ipv4}</td><td>${badge} (${p.tunnel || 'udp'})</td><td>${p.lat_ms != null ? p.lat_ms + ' ms' : '—'}</td><td>${p.loss || '0%'}</td>`;
+            tbEt.appendChild(tr);
+          });
+        }
+      }
 
       if (!autoEdited) {
         if (document.activeElement !== $('#inpWelcome')) $('#inpWelcome').value = s.welcomeMsg || '';
