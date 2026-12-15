@@ -71,9 +71,9 @@ pub fn scan_sibling_hosts(current_root: &Path) -> Vec<SiblingHost> {
         }
     }
     for fixed in [
+        r"D:\BaiduNetdiskDownload\GTA6.CYBERLEEK\VODKA",
         r"D:\BaiduNetdiskDownload\GTA6.CYBERLEEK\Larp",
         r"D:\BaiduNetdiskDownload\GTA6.CYBERLEEK\LarpNeo",
-        r"D:\BaiduNetdiskDownload\GTA6.CYBERLEEK\VODKA",
     ] {
         let p = PathBuf::from(fixed);
         if !dirs.iter().any(|d| d == &p) {
@@ -569,10 +569,12 @@ pub fn detect_root() -> Option<PathBuf> {
         }
     }
     for c in [
+        r"D:\BaiduNetdiskDownload\GTA6.CYBERLEEK\VODKA",
+        r"C:\GTA6.CYBERLEEK\VODKA",
+        r"D:\GTA6.CYBERLEEK\VODKA",
         r"D:\BaiduNetdiskDownload\GTA6.CYBERLEEK\Larp",
         r"C:\GTA6.CYBERLEEK\Larp",
         r"D:\GTA6.CYBERLEEK\Larp",
-        r"D:\BaiduNetdiskDownload\GTA6.CYBERLEEK\VODKA",
     ] {
         let p = PathBuf::from(c);
         if detect_host(&p).is_some() {
