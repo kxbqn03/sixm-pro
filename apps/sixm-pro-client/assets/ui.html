@@ -206,7 +206,7 @@
         </div>
         <div class="brand-txt">
           <h1>SixM Pro · 独立联机客户端</h1>
-          <span>p11.155 深度二开内核 · 单机联机存档彻底分离 · <b id="lblVer">v1.0.0</b></span>
+          <span>p11.196 (Build 191) 深度二开内核 · 单机联机存档彻底分离 · <b id="lblVer">v1.5.0</b></span>
         </div>
       </div>
 
@@ -215,6 +215,7 @@
         <span class="status-pill"><i class="dot" id="dCore"></i>内核 <b id="tCore">—</b></span>
         <span class="status-pill"><i class="dot" id="dIso"></i><b id="tIso">独立存档</b></span>
         <span class="status-pill"><i class="dot" id="dRun"></i><b id="tRun">未运行</b></span>
+        <button class="btn danger" id="btnTopCloseSave" style="height:28px;padding:0 10px;font-size:12px;display:none" title="安全关闭游戏，生成本地滚动存档快照并同步个人云档">关闭并存档</button>
         <button class="btn" id="btnTopCheckUpd" style="height:28px;padding:0 10px;font-size:12px" title="立即检查最新版本">检查更新</button>
         <div class="win-btns">
           <button class="win-btn" id="btnMin" title="最小化" aria-label="最小化">
@@ -359,6 +360,7 @@
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
                   仅启动联机游戏
                 </button>
+                <button class="btn danger" id="btnCloseAndSave" title="安全通知游戏落盘退出，自动生成本地滚动快照并上传个人云存档">关闭并存档</button>
                 <button class="btn" id="btnFw">放行防火墙 UDP</button>
               </div>
               <div class="room-grid" id="historyBox"><span class="chip-tag">暂无历史连接记录</span></div>
@@ -512,7 +514,7 @@
 
     <footer class="footer-bar">
       <div id="msg">准备就绪 · 单机与联机存档已隔离保护</div>
-      <div>SixM Pro Engine · v<span id="lblFootVer">1.4.3</span></div>
+      <div>SixM Pro Engine · v<span id="lblFootVer">1.5.0</span></div>
     </footer>
   </div>
 
@@ -555,6 +557,7 @@
     ['#openMods', 'openMods'], ['#openLog', 'openLog'],
     ['#btnToggleCloud', 'toggleCloudSave'], ['#btnCloneSp', 'cloneSpSave'],
     ['#btnImportSave', 'importOnlineSave'], ['#btnPushCloud', 'pushCloudSaveNow'],
+    ['#btnCloseAndSave', 'closeAndSave'], ['#btnTopCloseSave', 'closeAndSave'],
     ['#btnResetSeed', 'resetToRoomSeed'], ['#btnPickCache', 'pickCacheDir'],
     ['#btnResetCache', 'resetCacheDir'],
   ].forEach(([sel, cmd]) => { const el = $(sel); if (el) el.onclick = () => send(cmd); });
@@ -657,8 +660,20 @@
       setText('#msg', s.msg || '准备就绪');
 
       $('#install').disabled = !!s.busy;
-      $('#launch').disabled = !!s.busy;
-      $('#launchJoin').disabled = !!s.busy;
+      $('#launch').disabled = !!s.busy || !!s.closingSaveBusy;
+      $('#launchJoin').disabled = !!s.busy || !!s.closingSaveBusy;
+      if ($('#btnTopCloseSave')) {
+        const b = $('#btnTopCloseSave');
+        b.style.display = (s.running || s.closingSaveBusy) ? 'inline-flex' : 'none';
+        b.disabled = !!s.closingSaveBusy;
+        b.textContent = s.closingSaveBusy ? '存档关闭中…' : '关闭并存档';
+      }
+      if ($('#btnCloseAndSave')) {
+        const b = $('#btnCloseAndSave');
+        b.disabled = !!s.closingSaveBusy;
+        b.className = s.running ? 'btn danger' : 'btn';
+        b.textContent = s.closingSaveBusy ? '存档关闭中…' : (s.running ? '关闭并存档' : '立即存档备份');
+      }
       if ($('#btnCheckUpd')) $('#btnCheckUpd').disabled = !!s.busy;
       if ($('#btnTopCheckUpd')) {
         const tb = $('#btnTopCheckUpd');

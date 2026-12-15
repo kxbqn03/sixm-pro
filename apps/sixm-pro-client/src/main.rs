@@ -106,6 +106,7 @@ struct ClientState {
     custom_cache_dir: String,
     online_seed_status: String,
     cloud_sync_busy: bool,
+    closing_save_busy: bool,
 }
 
 struct ClientRuntime {
@@ -198,6 +199,7 @@ impl Default for ClientState {
             custom_cache_dir: String::new(),
             online_seed_status: "联机存档检测中".into(),
             cloud_sync_busy: false,
+            closing_save_busy: false,
         }
     }
 }
@@ -255,6 +257,7 @@ impl ClientState {
             "customCacheDir": self.custom_cache_dir,
             "onlineSeedStatus": self.online_seed_status,
             "cloudSyncBusy": self.cloud_sync_busy,
+            "closingSaveBusy": self.closing_save_busy,
         })
     }
 }
@@ -1240,6 +1243,131 @@ fn push_cloud_save_async(st: &Arc<Mutex<ClientState>>, rt: &Arc<ClientRuntime>, 
     });
 }
 
+fn close_and_save_async(
+    st: &Arc<Mutex<ClientState>>,
+    lan_cache: &Arc<Mutex<Vec<DiscoveredLanRoom>>>,
+    rt: &Arc<ClientRuntime>,
+) {
+    let (root_s, own_pid, isolate_save, sync_cloud, player_id, player_name, raw_room) = {
+        let mut s = st.lock().unwrap();
+        if s.closing_save_busy {
+            return;
+        }
+        s.closing_save_busy = true;
+        s.msg = "正在安全通知游戏保存并退出（等待存档落盘）…".into();
+        (
+            s.root.clone(),
+            s.own_pid,
+            s.isolate_save,
+            s.sync_cloud_save,
+            s.player_id.clone(),
+            s.player_name.clone(),
+            s.room.clone(),
+        )
+    };
+    append_log(st, "[关闭并存档] 开始安全退出游戏并打包存档…");
+
+    let st2 = Arc::clone(st);
+    let lan2 = Arc::clone(lan_cache);
+    let rt2 = Arc::clone(rt);
+    std::thread::spawn(move || {
+        let closed = runner::graceful_close_hosts(own_pid, Duration::from_secs(10));
+        if closed.found > 0 {
+            std::thread::sleep(Duration::from_millis(500));
+            if let Ok(mut s) = st2.lock() {
+                s.own_pid = None;
+                s.running = false;
+            }
+            for h in [runner::Host::Larp, runner::Host::Vodka] {
+                runner::note_host_running(h, false);
+            }
+        }
+
+        let close_note = if closed.found == 0 {
+            "游戏未运行，直接存档".to_string()
+        } else if closed.force_killed == 0 {
+            format!("已安全通知 {} 个进程落盘退出", closed.closed_gracefully)
+        } else {
+            format!(
+                "已退出 {} 个进程（优雅 {} / 超时强退 {}）",
+                closed.found, closed.closed_gracefully, closed.force_killed
+            )
+        };
+
+        let root = PathBuf::from(&root_s);
+        let local_note = if root_s.is_empty() || !root.is_dir() {
+            "未选中游戏目录，跳过本地快照".to_string()
+        } else {
+            if let Ok(mut s) = st2.lock() {
+                s.msg = "正在生成本地安全存档快照…".into();
+            }
+            match isolate::backup_save_dir_rolling(&root, isolate_save, 10) {
+                Ok(b) => {
+                    let fname = b
+                        .zip_path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("backup.zip");
+                    format!(
+                        "本地快照 {fname}（{} 文件 · {}）",
+                        b.file_count,
+                        sixm_pro_core::human_size(b.zip_bytes)
+                    )
+                }
+                Err(e) => e,
+            }
+        };
+
+        let mut cloud_note = String::new();
+        if isolate_save && sync_cloud && !root_s.is_empty() && !player_id.is_empty() {
+            let mut bases = rt2.seed_bases();
+            if bases.is_empty() && !raw_room.trim().is_empty() {
+                if let Ok(spec) = room::parse_room_spec(&raw_room) {
+                    bases = seed_bases_for_spec(&spec);
+                }
+            }
+            let online_saves = isolate::online_save_dir(&root);
+            if !bases.is_empty() && save_seed::saves_dir_has_files(&online_saves) {
+                if let Ok(mut s) = st2.lock() {
+                    s.msg = "正在同步个人云存档至联机专服…".into();
+                }
+                cloud_note = match save_seed::pack_saves_dir_to_bytes(&online_saves).and_then(
+                    |(bytes, meta)| {
+                        save_seed::push_player_save_to_candidates(
+                            &bases,
+                            &player_id,
+                            &player_name,
+                            &bytes,
+                        )
+                        .map(|dst| {
+                            format!(
+                                "云档已同步 {dst}（#{}）",
+                                &meta.tag[..meta.tag.len().min(8)]
+                            )
+                        })
+                    },
+                ) {
+                    Ok(ok) => ok,
+                    Err(e) => format!("云档跳过（{e}）"),
+                };
+            }
+        }
+
+        let summary = if cloud_note.is_empty() {
+            format!("{close_note}；{local_note}")
+        } else {
+            format!("{close_note}；{local_note}；{cloud_note}")
+        };
+        append_log(&st2, format!("[关闭并存档] {summary}"));
+        if let Ok(mut s) = st2.lock() {
+            s.closing_save_busy = false;
+            s.msg = summary;
+        }
+        refresh(&st2, &lan2);
+        scan_paths(&st2);
+    });
+}
+
 fn launch_game(st: &Arc<Mutex<ClientState>>, lan_cache: &Arc<Mutex<Vec<DiscoveredLanRoom>>>, rt: &Arc<ClientRuntime>) {
     let (root_s, host_s, game_s, isolate_save, custom_launcher, custom_cache) = {
         let s = st.lock().unwrap();
@@ -1411,6 +1539,9 @@ fn launch_game(st: &Arc<Mutex<ClientState>>, lan_cache: &Arc<Mutex<Vec<Discovere
     if cfg.stream_budget != "default" && cfg.stream_budget.chars().all(|c| c.is_ascii_digit()) {
         cmd.args(["--stream-budget", &cfg.stream_budget]);
     }
+    if cfg.card_budget != "default" && cfg.card_budget.chars().all(|c| c.is_ascii_digit()) {
+        cmd.args(["--card-budget", &cfg.card_budget]);
+    }
     cmd.arg("--");
     if cfg.skip_intro {
         cmd.arg("-skipToIIS");
@@ -1421,14 +1552,19 @@ fn launch_game(st: &Arc<Mutex<ClientState>>, lan_cache: &Arc<Mutex<Vec<Discovere
     } else {
         cfg.source_label.clone()
     };
+    let budget_note = format!(
+        "stream={}, card={}",
+        cfg.stream_budget, cfg.card_budget
+    );
     match cmd.spawn() {
         Ok(child) => {
             append_log(
                 st,
                 format!(
-                    "已按玩家启动器配置启动 {}（配置源={}, 独立存档={}）pid {}",
+                    "已按玩家启动器配置启动 {}（配置源={}, 显存预算=[{}], 独立存档={}）pid {}",
                     host.label(),
                     src_note,
+                    budget_note,
                     if isolate_save { "开启" } else { "关闭" },
                     child.id()
                 ),
@@ -1812,6 +1948,7 @@ fn handle_cmd(
             });
         }
         "pushCloudSaveNow" => push_cloud_save_async(st, rt, false),
+        "closeAndSave" => close_and_save_async(st, lan_cache, rt),
         "resetToRoomSeed" => {
             if let Some(h) = runner::any_host_running() {
                 st.lock().unwrap().msg = format!("请先退出 {} 再重置回开局存档", h.process());
@@ -2121,18 +2258,37 @@ fn main() {
                 } else {
                     None
                 };
-                let (own_alive_now, should_backup) = {
+                let (own_alive_now, should_local_backup, should_cloud_backup, root_s, isolate_save) = {
                     let mut s = st_et.lock().unwrap();
                     s.proxy_status = ps;
                     if let Some(e) = es {
                         s.et_status = e;
                     }
                     let alive = s.own_pid.is_some_and(runner::pid_alive) || runner::any_host_running().is_some();
-                    let exited = was_own_running && !alive && s.isolate_save && s.sync_cloud_save;
-                    (alive, exited)
+                    let exited = was_own_running && !alive && !s.closing_save_busy;
+                    (
+                        alive,
+                        exited,
+                        exited && s.isolate_save && s.sync_cloud_save,
+                        s.root.clone(),
+                        s.isolate_save,
+                    )
                 };
                 was_own_running = own_alive_now;
-                if should_backup && !rt_et.seed_bases().is_empty() {
+                if should_local_backup && !root_s.is_empty() {
+                    let root_p = PathBuf::from(&root_s);
+                    if root_p.is_dir() {
+                        if let Ok(b) = isolate::backup_save_dir_rolling(&root_p, isolate_save, 10) {
+                            let fname = b
+                                .zip_path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("backup.zip");
+                            append_log(&st_et, format!("[自动存档] 游戏退出已保留本地快照：{fname}"));
+                        }
+                    }
+                }
+                if should_cloud_backup && !rt_et.seed_bases().is_empty() {
                     push_cloud_save_async(&st_et, &rt_et, true);
                 }
             }

@@ -116,6 +116,7 @@ pub fn host_of(label: &str) -> Option<Host> {
 pub struct UiCfg {
     pub console: String,
     pub stream_budget: String,
+    pub card_budget: String,
     pub skip_intro: bool,
     pub display_mode: String,
     pub custom_cache_dir: String,
@@ -131,6 +132,7 @@ impl Default for UiCfg {
         Self {
             console: "series-x".into(),
             stream_budget: "default".into(),
+            card_budget: "default".into(),
             skip_intro: false,
             display_mode: "borderless".into(),
             custom_cache_dir: String::new(),
@@ -141,6 +143,19 @@ impl Default for UiCfg {
             source_label: String::new(),
         }
     }
+}
+
+fn json_positive_budget(v: &Value) -> Option<String> {
+    if let Some(n) = v.as_u64() {
+        return (n > 0).then(|| n.to_string());
+    }
+    if let Some(s) = v.as_str() {
+        let t = s.trim();
+        if !t.is_empty() && t.chars().all(|c| c.is_ascii_digit()) && t.parse::<u64>().ok().is_some_and(|n| n > 0) {
+            return Some(t.to_string());
+        }
+    }
+    None
 }
 
 fn push_extra_env_if_absent(extra_env: &mut Vec<(String, String)>, k: &str, v: &str) {
@@ -177,6 +192,16 @@ fn parse_options_ini(root: &Path, cfg: &mut UiCfg) -> bool {
                     && cfg.stream_budget.eq_ignore_ascii_case("default")
                 {
                     cfg.stream_budget = val.to_string();
+                }
+                read_any = true;
+            }
+            "card_budget" => {
+                if !val.is_empty()
+                    && !val.eq_ignore_ascii_case("default")
+                    && val.chars().all(|c| c.is_ascii_digit())
+                    && cfg.card_budget.eq_ignore_ascii_case("default")
+                {
+                    cfg.card_budget = val.to_string();
                 }
                 read_any = true;
             }
@@ -242,6 +267,48 @@ fn parse_vodka_launcher_config(root: &Path, cfg: &mut UiCfg) -> bool {
         if let Some(skip) = launch.get("skipIntro").and_then(Value::as_bool) {
             cfg.skip_intro = skip;
         }
+        if let Some(sb) = launch.get("streamBudget").and_then(json_positive_budget) {
+            cfg.stream_budget = sb;
+        }
+        if let Some(cb) = launch.get("cardBudget").and_then(json_positive_budget) {
+            cfg.card_budget = cb;
+        }
+        if let Some(mb) = launch.get("keptMipsMb").and_then(Value::as_u64) {
+            push_extra_env_if_absent(&mut cfg.extra_env, "LARP_KEPT_MIPS_MB", &mb.to_string());
+        }
+        if let Some(res) = launch.get("resolution").and_then(Value::as_str) {
+            let r = res.trim();
+            if !r.is_empty() && !r.eq_ignore_ascii_case("default") {
+                push_extra_env_if_absent(&mut cfg.extra_env, "LARP_RESOLUTION", r);
+            }
+        }
+        if let Some(mb) = launch.get("mipBias") {
+            if let Some(s) = mb.as_str() {
+                let s = s.trim();
+                if !s.is_empty() && !s.eq_ignore_ascii_case("default") {
+                    push_extra_env_if_absent(&mut cfg.extra_env, "LARP_MIP_BIAS", s);
+                }
+            } else if let Some(n) = mb.as_f64() {
+                push_extra_env_if_absent(&mut cfg.extra_env, "LARP_MIP_BIAS", &format!("{n}"));
+            }
+        }
+        if let Some(ac) = launch.get("asyncCompute").and_then(Value::as_bool) {
+            push_extra_env_if_absent(
+                &mut cfg.extra_env,
+                "LARP_ASYNC_COMPUTE",
+                if ac { "1" } else { "0" },
+            );
+        }
+        if let Some(tear) = launch.get("allowTearing").and_then(Value::as_bool) {
+            push_extra_env_if_absent(
+                &mut cfg.extra_env,
+                "LARP_ALLOW_TEARING",
+                if tear { "1" } else { "0" },
+            );
+        }
+        if let Some(vs) = launch.get("vsync").and_then(Value::as_bool) {
+            push_extra_env_if_absent(&mut cfg.extra_env, "LARP_VSYNC", if vs { "1" } else { "0" });
+        }
     }
     if cfg.custom_cache_dir.trim().is_empty() {
         if let Some(cd) = v
@@ -283,6 +350,7 @@ pub fn ui_config(root: &Path) -> UiCfg {
         cfg = UiCfg {
             console,
             stream_budget: s("stream_budget", "default"),
+            card_budget: s("card_budget", "default"),
             skip_intro: b("skip_intro", false),
             display_mode: s("display_mode", "borderless"),
             custom_cache_dir: s("custom_cache_dir", ""),
@@ -371,8 +439,23 @@ pub fn build_launch_env_with_cache(
     put("LARP_GAME_DIR", game_dir.display().to_string());
     put("LARP_CACHE_DIR", cache.display().to_string());
     put("LARP_DATA_DIR", data_root.display().to_string());
-    put("LARP_DLSS_PATH", bin.join("dlss").display().to_string());
-    put("LARP_FSR_PATH", bin.join("fsr").display().to_string());
+    let dlss_dir = if root.join("dlss").is_dir() {
+        root.join("dlss")
+    } else {
+        bin.join("dlss")
+    };
+    let fsr_dir = if root.join("fsr").is_dir() {
+        root.join("fsr")
+    } else {
+        bin.join("fsr")
+    };
+    put("LARP_DLSS_PATH", dlss_dir.display().to_string());
+    put("LARP_FSR_PATH", fsr_dir.display().to_string());
+    if root.join("xess").is_dir() {
+        put("LARP_XESS_PATH", root.join("xess").display().to_string());
+    } else if bin.join("xess").is_dir() {
+        put("LARP_XESS_PATH", bin.join("xess").display().to_string());
+    }
     if bin.join("dittosr").is_dir() {
         put("LARP_DITTOSR_PATH", bin.join("dittosr").display().to_string());
     }
@@ -552,6 +635,111 @@ pub fn any_host_running() -> Option<Host> {
         .find(|h| is_host_running(*h))
 }
 
+pub fn parse_host_pids_from_csv(csv: &str) -> Vec<(Host, u32)> {
+    let mut out = Vec::new();
+    for line in csv.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let cols: Vec<&str> = trimmed.split("\",\"").collect();
+        if cols.len() < 2 {
+            continue;
+        }
+        let proc_name = cols[0].trim_matches('"').to_ascii_lowercase();
+        let pid_str = cols[1].trim_matches('"').trim();
+        let Ok(pid) = pid_str.parse::<u32>() else {
+            continue;
+        };
+        if pid == 0 {
+            continue;
+        }
+        let host = if proc_name == Host::Vodka.process() {
+            Some(Host::Vodka)
+        } else if proc_name == Host::Larp.process() {
+            Some(Host::Larp)
+        } else {
+            None
+        };
+        if let Some(h) = host {
+            if !out.iter().any(|(_, existing)| *existing == pid) {
+                out.push((h, pid));
+            }
+        }
+    }
+    out
+}
+
+pub fn running_host_pids() -> Vec<(Host, u32)> {
+    invalidate_proc_cache();
+    parse_host_pids_from_csv(&proc_list())
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CloseGameResult {
+    pub found: usize,
+    pub closed_gracefully: usize,
+    pub force_killed: usize,
+}
+
+/// 先发送 `taskkill /PID`（等价 `WM_CLOSE`，不带 `/F`）让宿主与游戏存档工作线程把最新进度落盘退出；超时未退的进程再用 `/F /T` 兜底清理。
+pub fn graceful_close_hosts(own_pid: Option<u32>, wait_timeout: Duration) -> CloseGameResult {
+    let mut pids: Vec<u32> = running_host_pids().into_iter().map(|(_, p)| p).collect();
+    if let Some(pid) = own_pid {
+        if pid != 0 && !pids.contains(&pid) && pid_alive(pid) {
+            pids.push(pid);
+        }
+    }
+    if pids.is_empty() {
+        return CloseGameResult::default();
+    }
+
+    for &pid in &pids {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string()])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+    }
+
+    let deadline = Instant::now() + wait_timeout;
+    loop {
+        if pids.iter().all(|&p| !pid_alive(p)) || Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+
+    let mut closed_gracefully = 0;
+    let mut force_killed = 0;
+    let mut survivors = Vec::new();
+    for &pid in &pids {
+        if pid_alive(pid) {
+            survivors.push(pid);
+        } else {
+            closed_gracefully += 1;
+        }
+    }
+
+    for pid in survivors {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/F", "/T"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        let force_deadline = Instant::now() + Duration::from_secs(2);
+        while pid_alive(pid) && Instant::now() < force_deadline {
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        force_killed += 1;
+    }
+
+    invalidate_proc_cache();
+    CloseGameResult {
+        found: pids.len(),
+        closed_gracefully,
+        force_killed,
+    }
+}
+
 pub fn note_host_running(host: Host, running: bool) {
     let cache = PROC_CACHE.get_or_init(|| Mutex::new((Instant::now(), String::new())));
     if let Ok(mut g) = cache.lock() {
@@ -696,18 +884,38 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         let shared = root.join("shared_cache");
         fs::create_dir_all(&shared).unwrap();
+        fs::create_dir_all(root.join("fsr")).unwrap();
+        fs::create_dir_all(root.join("xess")).unwrap();
         fs::write(
             root.join("launcher-config.json"),
-            r#"{"launch":{"console":"series-s","skipIntro":true}}"#,
+            r#"{"launch":{"console":"series-s","skipIntro":true,"streamBudget":2400,"cardBudget":7400,"keptMipsMb":0,"resolution":"1920x1080","mipBias":"auto","asyncCompute":true}}"#,
         )
         .unwrap();
         let cfg = ui_config(&root);
         assert_eq!(cfg.console, "series-s");
         assert!(cfg.skip_intro);
+        assert_eq!(cfg.stream_budget, "2400");
+        assert_eq!(cfg.card_budget, "7400");
         assert_eq!(cfg.source_label, "launcher-config.json");
         let env = build_launch_env_with_cache(&root, &cfg, &root, true, &shared.display().to_string());
-        let cache_val = env.iter().find(|(k, _)| k == "LARP_CACHE_DIR").map(|(_, v)| v.as_str()).unwrap();
-        assert_eq!(cache_val, shared.display().to_string());
+        let find = |key: &str| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+        assert_eq!(find("LARP_CACHE_DIR"), Some(shared.display().to_string().as_str()));
+        assert_eq!(find("LARP_FSR_PATH"), Some(root.join("fsr").display().to_string().as_str()));
+        assert_eq!(find("LARP_XESS_PATH"), Some(root.join("xess").display().to_string().as_str()));
+        assert_eq!(find("LARP_MIP_BIAS"), Some("auto"));
+        assert_eq!(find("LARP_RESOLUTION"), Some("1920x1080"));
+        assert_eq!(find("LARP_ASYNC_COMPUTE"), Some("1"));
+        assert_eq!(find("LARP_KEPT_MIPS_MB"), Some("0"));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parse_host_pids_from_csv_extracts_vodka_and_larp() {
+        let csv = "\"svchost.exe\",\"1024\",\"Services\",\"0\",\"12,000 K\"\n\
+                   \"vodka.exe\",\"24680\",\"Console\",\"1\",\"4,200,000 K\"\n\
+                   \"larp.exe\",\"13579\",\"Console\",\"1\",\"3,100,000 K\"\n\
+                   \"vodka.exe\",\"24680\",\"Console\",\"1\",\"4,200,000 K\"\n";
+        let pids = parse_host_pids_from_csv(csv);
+        assert_eq!(pids, vec![(Host::Vodka, 24680), (Host::Larp, 13579)]);
     }
 }

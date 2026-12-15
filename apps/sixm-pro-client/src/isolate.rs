@@ -145,6 +145,76 @@ pub fn seed_online_from_zip(root: &Path, zip_bytes: &[u8]) -> Result<usize, Stri
     save_seed::extract_seed_zip_to_saves(zip_bytes, &dst)
 }
 
+#[derive(Clone, Debug)]
+pub struct LocalBackupResult {
+    pub zip_path: PathBuf,
+    pub file_count: usize,
+    pub zip_bytes: u64,
+    pub tag: String,
+    pub pruned: usize,
+}
+
+/// 将当前激活存档目录（联机 `data-online` 或单机 `data`）原子打包为滚动 `.zip` 快照并保留最近 `max_keep` 份。
+pub fn backup_save_dir_rolling(
+    root: &Path,
+    isolate_save: bool,
+    max_keep: usize,
+) -> Result<LocalBackupResult, String> {
+    let src = if isolate_save {
+        online_save_dir(root)
+    } else {
+        singleplayer_save_dir(root)
+    };
+    if !save_seed::saves_dir_has_files(&src) {
+        return Err("当前存档目录暂无文件，已跳过本地快照".into());
+    }
+    let (bytes, meta) = save_seed::pack_saves_dir_to_bytes(&src)?;
+    let backup_dir = root.join("save-backups");
+    fs::create_dir_all(&backup_dir).map_err(|e| format!("建 save-backups 目录失败：{e}"))?;
+    let prefix = if isolate_save { "online-save" } else { "sp-save" };
+    let stamp = sixm_pro_core::epoch_millis_stamp().replace('.', "");
+    let final_path = backup_dir.join(format!("{prefix}-{stamp}.zip"));
+    let tmp_path = backup_dir.join(format!("{prefix}-{stamp}.zip.tmp"));
+    fs::write(&tmp_path, &bytes).map_err(|e| format!("写本地快照失败：{e}"))?;
+    if let Err(e) = fs::rename(&tmp_path, &final_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("落盘本地快照失败：{e}"));
+    }
+
+    let keep = max_keep.max(1);
+    let mut existing: Vec<PathBuf> = fs::read_dir(&backup_dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(&format!("{prefix}-")) && n.ends_with(".zip"))
+        })
+        .collect();
+    existing.sort();
+    let mut pruned = 0;
+    if existing.len() > keep {
+        let drop_n = existing.len() - keep;
+        for old in existing.into_iter().take(drop_n) {
+            if fs::remove_file(&old).is_ok() {
+                pruned += 1;
+            }
+        }
+    }
+
+    Ok(LocalBackupResult {
+        zip_path: final_path,
+        file_count: meta.files,
+        zip_bytes: meta.zip_bytes,
+        tag: meta.tag,
+        pruned,
+    })
+}
+
 pub fn read_player_name() -> String {
     let p = sixm_data_dir().join("name.txt");
     fs::read_to_string(p)
@@ -343,5 +413,32 @@ mod tests {
         assert_eq!(saved, "menu=HOME\nconsole=F8\nride=K\n");
         assert!(migrate_legacy_end_key_in(&dir).is_none());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backup_save_dir_rolling_creates_and_prunes_archives() {
+        let root = std::env::temp_dir().join("sixm_pro_rolling_backup_test");
+        let _ = fs::remove_dir_all(&root);
+        let saves = root.join("data-online").join("7952987A").join("saves");
+        fs::create_dir_all(&saves).unwrap();
+        fs::write(saves.join("slot1.dat"), b"online-clothes-and-cash").unwrap();
+
+        let b1 = backup_save_dir_rolling(&root, true, 2).unwrap();
+        assert!(b1.zip_path.is_file());
+        assert_eq!(b1.file_count, 1);
+        std::thread::sleep(std::time::Duration::from_millis(12));
+        let b2 = backup_save_dir_rolling(&root, true, 2).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(12));
+        let b3 = backup_save_dir_rolling(&root, true, 2).unwrap();
+        assert!(b3.pruned >= 1);
+        assert!(b2.zip_path.is_file() || b3.zip_path.is_file());
+
+        let count = fs::read_dir(root.join("save-backups"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("zip"))
+            .count();
+        assert_eq!(count, 2);
+        let _ = fs::remove_dir_all(&root);
     }
 }
