@@ -292,6 +292,21 @@ fn parse_vodka_launcher_config(root: &Path, cfg: &mut UiCfg) -> bool {
                 push_extra_env_if_absent(&mut cfg.extra_env, "LARP_MIP_BIAS", &format!("{n}"));
             }
         }
+        if let Some(rt) = launch.get("rt").and_then(Value::as_str) {
+            let r = rt.trim();
+            if !r.is_empty() && !r.eq_ignore_ascii_case("default") {
+                push_extra_env_if_absent(&mut cfg.extra_env, "LARP_RT", r);
+            }
+        }
+        if let Some(workers) = launch.get("subrenderWorkers").and_then(Value::as_u64) {
+            if workers > 0 {
+                push_extra_env_if_absent(
+                    &mut cfg.extra_env,
+                    "LARP_SUBRENDER_WORKERS",
+                    &workers.to_string(),
+                );
+            }
+        }
         if let Some(ac) = launch.get("asyncCompute").and_then(Value::as_bool) {
             push_extra_env_if_absent(
                 &mut cfg.extra_env,
@@ -302,8 +317,8 @@ fn parse_vodka_launcher_config(root: &Path, cfg: &mut UiCfg) -> bool {
         if let Some(tear) = launch.get("allowTearing").and_then(Value::as_bool) {
             push_extra_env_if_absent(
                 &mut cfg.extra_env,
-                "LARP_ALLOW_TEARING",
-                if tear { "1" } else { "0" },
+                "LARP_NO_TEARING",
+                if tear { "0" } else { "1" },
             );
         }
         if let Some(vs) = launch.get("vsync").and_then(Value::as_bool) {
@@ -890,14 +905,14 @@ mod tests {
         fs::create_dir_all(root.join("xess")).unwrap();
         fs::write(
             root.join("launcher-config.json"),
-            r#"{"launch":{"console":"series-s","skipIntro":true,"streamBudget":2400,"cardBudget":7400,"keptMipsMb":0,"resolution":"1920x1080","mipBias":"auto","asyncCompute":true}}"#,
+            r#"{"launch":{"console":"series-s","skipIntro":true,"streamBudget":2400,"cardBudget":7200,"keptMipsMb":0,"rt":"hardware","subrenderWorkers":6,"allowTearing":false,"resolution":"1920x1080","mipBias":"auto","asyncCompute":true}}"#,
         )
         .unwrap();
         let cfg = ui_config(&root);
         assert_eq!(cfg.console, "series-s");
         assert!(cfg.skip_intro);
         assert_eq!(cfg.stream_budget, "2400");
-        assert_eq!(cfg.card_budget, "7400");
+        assert_eq!(cfg.card_budget, "7200");
         assert_eq!(cfg.source_label, "launcher-config.json");
         let env = build_launch_env_with_cache(&root, &cfg, &root, true, &shared.display().to_string());
         let find = |key: &str| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
@@ -908,6 +923,9 @@ mod tests {
         assert_eq!(find("LARP_RESOLUTION"), Some("1920x1080"));
         assert_eq!(find("LARP_ASYNC_COMPUTE"), Some("1"));
         assert_eq!(find("LARP_KEPT_MIPS_MB"), Some("0"));
+        assert_eq!(find("LARP_RT"), Some("hardware"));
+        assert_eq!(find("LARP_SUBRENDER_WORKERS"), Some("6"));
+        assert_eq!(find("LARP_NO_TEARING"), Some("1"));
         let _ = fs::remove_dir_all(&root);
     }
 
