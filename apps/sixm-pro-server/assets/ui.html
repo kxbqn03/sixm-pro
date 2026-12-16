@@ -611,21 +611,22 @@
             </div>
 
             <div class="sub-panel" id="fixedWeatherPanel" style="display:none">
-              <div class="row">
-                <div class="field">
+              <div class="row" style="align-items:flex-end">
+                <div class="field" style="flex:1">
                   <label>锁定全房固定天气预设</label>
                   <select class="glass-input" id="selWeather">
-                    <option value="extrasunny">艳阳天 (extrasunny)</option>
+                    <option value="sunny">艳阳天 (sunny)</option>
                     <option value="clear">晴朗 (clear)</option>
                     <option value="clouds">多云 (clouds)</option>
                     <option value="overcast">阴天 (overcast)</option>
-                    <option value="clearing">雨后放晴 (clearing)</option>
-                    <option value="foggy">大雾 (foggy)</option>
-                    <option value="smog">薄霾 (smog)</option>
+                    <option value="fog">大雾 (fog)</option>
+                    <option value="drizzle">细雨/放晴 (drizzle)</option>
                     <option value="rain">阵雨 (rain)</option>
                     <option value="thunder">雷暴 (thunder)</option>
+                    <option value="hurricane">飓风 (hurricane)</option>
                   </select>
                 </div>
+                <button type="button" class="btn sm primary" id="btnApplyFixedWeather">立即切换此天气</button>
               </div>
             </div>
 
@@ -1020,19 +1021,30 @@
   let worldAnchor = null;
 
   const WEATHER_PRESETS = [
-    ['extrasunny', '艳阳天'],
+    ['sunny', '艳阳天'],
     ['clear', '晴朗'],
     ['clouds', '多云'],
     ['overcast', '阴天'],
-    ['clearing', '雨后放晴'],
-    ['foggy', '大雾'],
-    ['smog', '薄霾'],
+    ['fog', '大雾'],
+    ['drizzle', '细雨/放晴'],
     ['rain', '阵雨'],
     ['thunder', '雷暴'],
+    ['hurricane', '飓风'],
   ];
-  const weatherLabel = (name) => WEATHER_PRESETS.find((x) => x[0] === name)?.[1] || name || '本体自由随机';
+  const normWeather = (name) => {
+    const raw = String(name || '').trim().toLowerCase();
+    if (raw === 'extrasunny') return 'sunny';
+    if (raw === 'foggy' || raw === 'smog') return 'fog';
+    if (raw === 'clearing') return 'drizzle';
+    if (raw === 'thunderstorm') return 'thunder';
+    return raw;
+  };
+  const weatherLabel = (name) => {
+    const k = normWeather(name);
+    return WEATHER_PRESETS.find((x) => x[0] === k)?.[1] || name || '本体自由随机';
+  };
   let uiWeatherMode = 'random';
-  let uiWeatherPool = WEATHER_PRESETS.map((x) => x[0]);
+  let uiWeatherPool = WEATHER_PRESETS.filter((x) => x[0] !== 'hurricane').map((x) => x[0]);
   let worldEdited = false;
 
   function renderWeatherModeUi() {
@@ -1090,10 +1102,22 @@
   };
   $('#btnPoolClear').onclick = () => {
     worldEdited = true;
-    uiWeatherPool = ['extrasunny', 'clear', 'clouds', 'clearing'];
+    uiWeatherPool = ['sunny', 'clear', 'clouds', 'drizzle'];
     renderWeatherModeUi();
   };
   $('#btnRollWeather').onclick = () => send('rollWeather');
+  if ($('#btnApplyFixedWeather')) {
+    $('#btnApplyFixedWeather').onclick = () => {
+      worldEdited = false;
+      uiWeatherMode = 'fixed';
+      renderWeatherModeUi();
+      send('setWorld', JSON.stringify({
+        weather_mode: 'fixed',
+        weather: $('#selWeather').value || 'clear',
+        instant: true,
+      }));
+    };
+  }
   ['#inpTime', '#inpWInterval', '#selWeather', '#selMinuteMs', '#selAmbient'].forEach((sel) => {
     const el = $(sel);
     if (el) el.addEventListener('change', () => { worldEdited = true; });
@@ -1232,6 +1256,7 @@
       weather_interval_mins: Number($('#inpWInterval').value || 15),
       weather_pool: uiWeatherPool,
       ambient: $('#selAmbient').value === 'true',
+      instant: uiWeatherMode !== 'random',
     }));
   };
 
@@ -1505,15 +1530,17 @@
           uiWeatherMode = s.weatherMode;
         }
         if (Array.isArray(s.weatherPool) && s.weatherPool.length) {
-          const kA = uiWeatherPool.join(','), kB = s.weatherPool.join(',');
-          if (kA !== kB) uiWeatherPool = [...s.weatherPool];
+          const normalized = [...new Set(s.weatherPool.map(normWeather).filter(Boolean))];
+          const kA = uiWeatherPool.join(','), kB = normalized.join(',');
+          if (kA !== kB && normalized.length) uiWeatherPool = normalized;
         }
         renderWeatherModeUi();
         if (s.weatherIntervalMins && document.activeElement !== $('#inpWInterval')) {
           $('#inpWInterval').value = String(s.weatherIntervalMins);
         }
-        if (s.weatherName && $('#selWeather').querySelector(`option[value="${s.weatherName}"]`)) {
-          $('#selWeather').value = s.weatherName;
+        const wn = normWeather(s.weatherName);
+        if (wn && $('#selWeather').querySelector(`option[value="${wn}"]`)) {
+          $('#selWeather').value = wn;
         }
         if ($('#selMinuteMs').querySelector(`option[value="${mm}"]`)) {
           $('#selMinuteMs').value = String(mm);

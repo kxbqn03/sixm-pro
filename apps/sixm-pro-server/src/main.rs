@@ -34,15 +34,44 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const ABOVE_NORMAL_PRIORITY_CLASS: u32 = 0x0000_8000;
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+fn normalize_weather_name(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "extrasunny" | "sunny" => "sunny".into(),
+        "clear" => "clear".into(),
+        "clouds" => "clouds".into(),
+        "overcast" => "overcast".into(),
+        "foggy" | "smog" | "fog" => "fog".into(),
+        "clearing" | "drizzle" => "drizzle".into(),
+        "rain" => "rain".into(),
+        "thunderstorm" | "thunder" => "thunder".into(),
+        "hurricane" => "hurricane".into(),
+        other => other.to_string(),
+    }
+}
+
+fn normalize_weather_pool(items: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in items {
+        let name = normalize_weather_name(&raw);
+        if !name.is_empty() && !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    if out.is_empty() {
+        default_weather_pool()
+    } else {
+        out
+    }
+}
+
 fn default_weather_pool() -> Vec<String> {
     vec![
-        "extrasunny".into(),
+        "sunny".into(),
         "clear".into(),
         "clouds".into(),
         "overcast".into(),
-        "clearing".into(),
-        "foggy".into(),
-        "smog".into(),
+        "fog".into(),
+        "drizzle".into(),
         "rain".into(),
         "thunder".into(),
     ]
@@ -397,6 +426,11 @@ fn load_ui_cfg() -> ServerUiConfig {
     }
     if c.weather_pool.is_empty() {
         c.weather_pool = default_weather_pool();
+    } else {
+        c.weather_pool = normalize_weather_pool(c.weather_pool);
+    }
+    if !c.world_weather.trim().is_empty() && !c.world_weather.eq_ignore_ascii_case("random") {
+        c.world_weather = normalize_weather_name(&c.world_weather);
     }
     if !text.contains("auto_save_mins") {
         c.auto_save_mins = 15;
@@ -555,8 +589,18 @@ fn ensure_server_toml(dir: &Path, st: &Arc<Mutex<ServerState>>) -> Result<(), St
         return Err(format!("找不到 {}", exe.display()));
     }
     let toml_path = dir.join("server.toml");
-    if !toml_path.is_file() {
-        append_log(st, "首次初始化服务端：运行 sixm-server.exe init…");
+    let res_dir = dir.join("resources");
+    let core_res = ["waypoint", "world", "weapon", "race", "playerlist", "moderation"];
+    let missing_res = core_res.iter().any(|name| !res_dir.join(name).is_dir());
+    if !toml_path.is_file() || missing_res {
+        append_log(
+            st,
+            if !toml_path.is_file() {
+                "首次初始化服务端：运行 sixm-server.exe init…"
+            } else {
+                "检测到缺失核心资源（waypoint/world 等），自动运行 sixm-server.exe init 补全…"
+            },
+        );
         let out = Command::new(&exe)
             .arg("init")
             .current_dir(dir)
@@ -689,12 +733,12 @@ fn sync_toml_into_state(st: &Arc<Mutex<ServerState>>) {
                 s.weather_mode = "random".into();
             } else if !w.is_empty() {
                 s.weather_mode = "fixed".into();
-                s.weather_name = w.clone();
+                s.weather_name = normalize_weather_name(w);
             }
         }
         if let Some(w) = toml_w {
             if !w.is_empty() && !w.eq_ignore_ascii_case("random") {
-                s.weather_name = w;
+                s.weather_name = normalize_weather_name(&w);
             }
         }
         if let Some(mins) = toml_wint {
@@ -702,7 +746,7 @@ fn sync_toml_into_state(st: &Arc<Mutex<ServerState>>) {
         }
         if let Some(pool) = toml_wpool {
             if !pool.is_empty() {
-                s.weather_pool = pool;
+                s.weather_pool = normalize_weather_pool(pool);
             }
         }
         if let Some(w) = toml_welcome {
@@ -2400,7 +2444,12 @@ fn handle_cmd(
                     req["weather_mode"] = json!(m);
                 }
                 if let Some(w) = v.get("weather").and_then(Value::as_str) {
-                    let w = w.trim().to_string();
+                    let trimmed = w.trim();
+                    let w = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("random") {
+                        trimmed.to_string()
+                    } else {
+                        normalize_weather_name(trimmed)
+                    };
                     if s.weather_mode == "fixed" {
                         s.weather_name = if w.is_empty() { "clear".into() } else { w.clone() };
                     }
@@ -2412,16 +2461,22 @@ fn handle_cmd(
                     req["weather_interval_mins"] = json!(clamped);
                 }
                 if let Some(arr) = v.get("weather_pool").and_then(Value::as_array) {
-                    let pool: Vec<String> = arr
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(|x| x.trim().to_string())
-                        .filter(|x| !x.is_empty())
-                        .collect();
+                    let pool = normalize_weather_pool(
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(|x| x.trim().to_string())
+                            .filter(|x| !x.is_empty()),
+                    );
                     if !pool.is_empty() {
                         s.weather_pool = pool.clone();
                         req["weather_pool"] = json!(pool);
                     }
+                }
+                if s.weather_mode == "fixed"
+                    || s.weather_mode == "native"
+                    || v.get("instant").and_then(Value::as_bool) == Some(true)
+                {
+                    req["instant"] = json!(true);
                 }
                 persist_world_to_toml(Path::new(&s.server_dir), &s);
                 (s.server_dir.clone(), s.running)
@@ -2430,7 +2485,13 @@ fn handle_cmd(
             let _ = dir_s;
             if is_running {
                 match run_ctl(st, req) {
-                    Ok(_) => st.lock().unwrap().msg = "世界与天气设置已广播全房并持久化".into(),
+                    Ok(res) => {
+                        let mut s = st.lock().unwrap();
+                        if let Some(name) = res.get("weather_name").and_then(Value::as_str) {
+                            s.weather_name = name.to_string();
+                        }
+                        s.msg = "世界与天气设置已广播全房并持久化".into();
+                    }
                     Err(e) => st.lock().unwrap().msg = e,
                 }
             } else {
@@ -2438,7 +2499,7 @@ fn handle_cmd(
             }
         }
         "rollWeather" => {
-            match run_ctl(st, json!({"cmd": "world", "weather_mode": "random", "weather_roll": true})) {
+            match run_ctl(st, json!({"cmd": "world", "weather_mode": "random", "weather_roll": true, "instant": true})) {
                 Ok(res) => {
                     let name = res.get("weather_name").and_then(Value::as_str).unwrap_or("");
                     let mut s = st.lock().unwrap();
@@ -2922,4 +2983,27 @@ fn main() {
             stop_child(&mut h.frpc_child, false);
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn weather_names_normalize_to_gta6_canonical() {
+        assert_eq!(normalize_weather_name("extrasunny"), "sunny");
+        assert_eq!(normalize_weather_name("foggy"), "fog");
+        assert_eq!(normalize_weather_name("smog"), "fog");
+        assert_eq!(normalize_weather_name("clearing"), "drizzle");
+        assert_eq!(normalize_weather_name("thunderstorm"), "thunder");
+        assert_eq!(normalize_weather_name("hurricane"), "hurricane");
+        let pool = normalize_weather_pool(vec![
+            "extrasunny".into(),
+            "sunny".into(),
+            "foggy".into(),
+            "smog".into(),
+            "clearing".into(),
+        ]);
+        assert_eq!(pool, vec!["sunny", "fog", "drizzle"]);
+    }
 }
