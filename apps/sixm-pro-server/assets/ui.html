@@ -578,7 +578,7 @@
               </button>
               <button type="button" class="seg-btn active" data-wmode="random">
                 <strong>服务器自由随机 · 推荐</strong>
-                <span>服务端按间隔加权随机轮换，30 秒自然渐变 · 不冻结云层与光照</span>
+                <span>服务端按间隔加权随机轮换，默认 60 秒自然渐变 · 不冻结云层与光照</span>
               </button>
               <button type="button" class="seg-btn" data-wmode="fixed">
                 <strong>固定天气同步</strong>
@@ -603,7 +603,7 @@
                 <div class="row-nowrap">
                   <button type="button" class="btn sm" id="btnPoolAll">全选天气</button>
                   <button type="button" class="btn sm" id="btnPoolClear">晴好为主</button>
-                  <button type="button" class="btn sm primary" id="btnRollWeather">立即随机换天气</button>
+                  <button type="button" class="btn sm primary" id="btnRollWeather">平滑随机换天气</button>
                 </div>
               </div>
               <div class="card-sub" style="margin-bottom:7px">参与随机的天气池（点击开关）：</div>
@@ -626,7 +626,8 @@
                     <option value="hurricane">飓风 (hurricane)</option>
                   </select>
                 </div>
-                <button type="button" class="btn sm primary" id="btnApplyFixedWeather">立即切换此天气</button>
+                <button type="button" class="btn sm primary" id="btnApplyFixedWeather">平滑切换此天气</button>
+                <button type="button" class="btn sm" id="btnInstantFixedWeather">瞬切</button>
               </div>
             </div>
 
@@ -649,6 +650,15 @@
                   <option value="60000">现实同步 (60000 ms/分)</option>
                   <option value="500">极速昼夜 (500 ms/分)</option>
                   <option value="0">暂停时间流动 (0)</option>
+                </select>
+              </div>
+              <div class="field" style="max-width:140px">
+                <label>天气过渡时长 (秒)</label>
+                <select class="glass-input" id="selWTransition">
+                  <option value="15">15 秒 (较快)</option>
+                  <option value="30">30 秒 (适中)</option>
+                  <option value="60" selected>60 秒 (默认自然)</option>
+                  <option value="120">120 秒 (超平缓)</option>
                 </select>
               </div>
               <div class="field" style="max-width:150px">
@@ -931,7 +941,7 @@
 
     <footer class="footer-bar">
       <div id="msg">准备就绪</div>
-      <div>SixM Pro Server · v<span id="lblFootVer">1.5.0</span></div>
+      <div>SixM Pro Server · v<span id="lblFootVer">1.5.1</span></div>
     </footer>
   </div>
 
@@ -1114,11 +1124,25 @@
       send('setWorld', JSON.stringify({
         weather_mode: 'fixed',
         weather: $('#selWeather').value || 'clear',
+        weather_transition_secs: Number($('#selWTransition')?.value || 60),
+        instant: false,
+      }));
+    };
+  }
+  if ($('#btnInstantFixedWeather')) {
+    $('#btnInstantFixedWeather').onclick = () => {
+      worldEdited = false;
+      uiWeatherMode = 'fixed';
+      renderWeatherModeUi();
+      send('setWorld', JSON.stringify({
+        weather_mode: 'fixed',
+        weather: $('#selWeather').value || 'clear',
+        weather_transition_secs: Number($('#selWTransition')?.value || 60),
         instant: true,
       }));
     };
   }
-  ['#inpTime', '#inpWInterval', '#selWeather', '#selMinuteMs', '#selAmbient'].forEach((sel) => {
+  ['#inpTime', '#inpWInterval', '#selWTransition', '#selWeather', '#selMinuteMs', '#selAmbient'].forEach((sel) => {
     const el = $(sel);
     if (el) el.addEventListener('change', () => { worldEdited = true; });
   });
@@ -1254,9 +1278,10 @@
       weather_mode: uiWeatherMode,
       weather: uiWeatherMode === 'native' ? '' : uiWeatherMode === 'random' ? 'random' : $('#selWeather').value,
       weather_interval_mins: Number($('#inpWInterval').value || 15),
+      weather_transition_secs: Number($('#selWTransition')?.value || 60),
       weather_pool: uiWeatherPool,
       ambient: $('#selAmbient').value === 'true',
-      instant: uiWeatherMode !== 'random',
+      instant: uiWeatherMode === 'native',
     }));
   };
 
@@ -1537,6 +1562,10 @@
         renderWeatherModeUi();
         if (s.weatherIntervalMins && document.activeElement !== $('#inpWInterval')) {
           $('#inpWInterval').value = String(s.weatherIntervalMins);
+        }
+        const wt = Number(s.weatherTransitionSecs || 60);
+        if ($('#selWTransition') && $('#selWTransition').querySelector(`option[value="${wt}"]`) && document.activeElement !== $('#selWTransition')) {
+          $('#selWTransition').value = String(wt);
         }
         const wn = normWeather(s.weatherName);
         if (wn && $('#selWeather').querySelector(`option[value="${wn}"]`)) {

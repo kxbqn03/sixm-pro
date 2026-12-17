@@ -89,6 +89,10 @@ fn default_weather_interval_mins() -> u64 {
     8
 }
 
+fn default_weather_transition_secs() -> u64 {
+    60
+}
+
 #[repr(C)]
 struct WinSystemTime {
     w_year: u16,
@@ -142,6 +146,8 @@ struct ServerUiConfig {
     world_weather: String,
     #[serde(default = "default_weather_interval_mins")]
     weather_interval_mins: u64,
+    #[serde(default = "default_weather_transition_secs")]
+    weather_transition_secs: u64,
     #[serde(default = "default_weather_pool")]
     weather_pool: Vec<String>,
     welcome_msg: String,
@@ -206,6 +212,7 @@ struct ServerState {
     weather_name: String,
     weather_mode: String,
     weather_interval_mins: u64,
+    weather_transition_secs: u64,
     weather_next_secs: u64,
     weather_pool: Vec<String>,
     welcome_msg: String,
@@ -278,6 +285,7 @@ impl Default for ServerState {
             weather_name: String::new(),
             weather_mode: "random".into(),
             weather_interval_mins: 8,
+            weather_transition_secs: 60,
             weather_next_secs: 0,
             weather_pool: default_weather_pool(),
             welcome_msg: String::new(),
@@ -352,6 +360,7 @@ impl ServerState {
             "weatherName": self.weather_name,
             "weatherMode": self.weather_mode,
             "weatherIntervalMins": self.weather_interval_mins,
+            "weatherTransitionSecs": self.weather_transition_secs,
             "weatherNextSecs": self.weather_next_secs,
             "weatherPool": self.weather_pool,
             "welcomeMsg": self.welcome_msg,
@@ -424,6 +433,11 @@ fn load_ui_cfg() -> ServerUiConfig {
     if c.weather_interval_mins == 0 {
         c.weather_interval_mins = 8;
     }
+    if c.weather_transition_secs == 0 {
+        c.weather_transition_secs = 60;
+    } else {
+        c.weather_transition_secs = c.weather_transition_secs.clamp(5, 300);
+    }
     if c.weather_pool.is_empty() {
         c.weather_pool = default_weather_pool();
     } else {
@@ -454,6 +468,7 @@ fn save_ui_cfg(st: &Arc<Mutex<ServerState>>) {
             weather_mode: s.weather_mode.clone(),
             world_weather: s.weather_name.clone(),
             weather_interval_mins: s.weather_interval_mins,
+            weather_transition_secs: s.weather_transition_secs,
             weather_pool: s.weather_pool.clone(),
             welcome_msg: s.welcome_msg.clone(),
             announce_msg: s.announce_msg.clone(),
@@ -564,6 +579,10 @@ fn persist_world_to_toml(dir: &Path, s: &ServerState) {
     doc.set_top_raw(
         "weather_interval_mins",
         &s.weather_interval_mins.clamp(1, 120).to_string(),
+    );
+    doc.set_top_raw(
+        "weather_transition_secs",
+        &s.weather_transition_secs.clamp(5, 300).to_string(),
     );
     let pool_json = serde_json::to_string(&s.weather_pool).unwrap_or_else(|_| "[]".into());
     doc.set_top_raw("weather_pool", &pool_json);
@@ -687,6 +706,9 @@ fn sync_toml_into_state(st: &Arc<Mutex<ServerState>>) {
     let toml_wint = doc
         .get_top_str("weather_interval_mins")
         .and_then(|v| v.parse::<u64>().ok());
+    let toml_wtrans = doc
+        .get_top_str("weather_transition_secs")
+        .and_then(|v| v.parse::<u64>().ok());
     let toml_wpool = doc.get_top_str_list("weather_pool");
     let toml_welcome = doc.get_top_str("welcome_msg");
     let toml_announce = doc.get_top_str("announce_msg");
@@ -743,6 +765,9 @@ fn sync_toml_into_state(st: &Arc<Mutex<ServerState>>) {
         }
         if let Some(mins) = toml_wint {
             s.weather_interval_mins = mins.clamp(1, 120);
+        }
+        if let Some(secs) = toml_wtrans {
+            s.weather_transition_secs = secs.clamp(5, 300);
         }
         if let Some(pool) = toml_wpool {
             if !pool.is_empty() {
@@ -1463,6 +1488,9 @@ fn spawn_background_loops(
                             .get("weather_interval_mins")
                             .and_then(Value::as_u64)
                             .unwrap_or(8);
+                        if let Some(secs) = w.get("weather_transition_secs").and_then(Value::as_u64) {
+                            s.weather_transition_secs = secs.clamp(5, 300);
+                        }
                         s.weather_next_secs = w
                             .get("weather_next_secs")
                             .and_then(Value::as_u64)
@@ -2460,6 +2488,11 @@ fn handle_cmd(
                     s.weather_interval_mins = clamped;
                     req["weather_interval_mins"] = json!(clamped);
                 }
+                if let Some(secs) = v.get("weather_transition_secs").and_then(Value::as_u64) {
+                    let clamped = secs.clamp(5, 300);
+                    s.weather_transition_secs = clamped;
+                    req["weather_transition_secs"] = json!(clamped);
+                }
                 if let Some(arr) = v.get("weather_pool").and_then(Value::as_array) {
                     let pool = normalize_weather_pool(
                         arr.iter()
@@ -2472,12 +2505,9 @@ fn handle_cmd(
                         req["weather_pool"] = json!(pool);
                     }
                 }
-                if s.weather_mode == "fixed"
-                    || s.weather_mode == "native"
-                    || v.get("instant").and_then(Value::as_bool) == Some(true)
-                {
-                    req["instant"] = json!(true);
-                }
+                let want_instant = s.weather_mode == "native"
+                    || v.get("instant").and_then(Value::as_bool) == Some(true);
+                req["instant"] = json!(want_instant);
                 persist_world_to_toml(Path::new(&s.server_dir), &s);
                 (s.server_dir.clone(), s.running)
             };
@@ -2499,13 +2529,13 @@ fn handle_cmd(
             }
         }
         "rollWeather" => {
-            match run_ctl(st, json!({"cmd": "world", "weather_mode": "random", "weather_roll": true, "instant": true})) {
+            match run_ctl(st, json!({"cmd": "world", "weather_mode": "random", "weather_roll": true, "instant": false})) {
                 Ok(res) => {
                     let name = res.get("weather_name").and_then(Value::as_str).unwrap_or("");
                     let mut s = st.lock().unwrap();
                     s.weather_mode = "random".into();
                     s.weather_name = name.to_string();
-                    s.msg = format!("已随机切换全房天气：{name}");
+                    s.msg = format!("已开始平滑随机切换全房天气：{name}");
                 }
                 Err(e) => st.lock().unwrap().msg = e,
             }
@@ -2515,6 +2545,7 @@ fn handle_cmd(
                 let mut s = st.lock().unwrap();
                 s.weather_mode = "random".into();
                 s.weather_interval_mins = 8;
+                s.weather_transition_secs = 60;
                 s.world_minute_ms = 2000;
                 if s.weather_pool.is_empty() {
                     s.weather_pool = default_weather_pool();
@@ -2530,7 +2561,9 @@ fn handle_cmd(
                     "weather_mode": "random",
                     "weather": "random",
                     "weather_interval_mins": 8,
+                    "weather_transition_secs": 60,
                     "weather_roll": true,
+                    "instant": false,
                 });
                 match run_ctl(st, req) {
                     Ok(res) => {
@@ -2880,6 +2913,7 @@ fn main() {
     initial.weather_mode = cfg.weather_mode;
     initial.weather_name = cfg.world_weather;
     initial.weather_interval_mins = cfg.weather_interval_mins;
+    initial.weather_transition_secs = cfg.weather_transition_secs;
     initial.weather_pool = cfg.weather_pool;
     initial.welcome_msg = cfg.welcome_msg;
     initial.announce_msg = cfg.announce_msg;
